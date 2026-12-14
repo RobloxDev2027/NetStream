@@ -2,14 +2,14 @@
 
 **Typed, performance-oriented networking for Roblox.**
 
-![Version](https://img.shields.io/badge/version-5.6.1--preview.1-blue)
+![Version](https://img.shields.io/badge/version-5.6.2--preview.1-blue)
 ![Language](https://img.shields.io/badge/language-Luau-00A2FF)
 ![Platform](https://img.shields.io/badge/platform-Roblox-lightgrey)
 ![Status](https://img.shields.io/badge/status-preview-orange)
 
 NetStreamV2 is a binary networking library built around explicit schemas, compact packet encoding, per-peer queues, and server-authoritative communication. It provides reliable and unreliable events, request/response calls, state replication, and server-controlled UI actions through one API.
 
-**Current version:** `5.6.1-preview.1`. This is a preview implementation; validate it in your own experience before production use.
+**Current version:** `5.6.2-preview.1`. This is a preview implementation; validate it in your own experience before production use.
 
 ## Contents
 
@@ -50,7 +50,7 @@ NetStreamV2 is a binary networking library built around explicit schemas, compac
 
 ### Roblox Studio
 
-1. Download [NetStreamV5-v5.6.1.rbxmx](https://raw.githubusercontent.com/RobloxDev2027/NetStream/main/NetStreamV5-v5.6.1.rbxmx).
+1. Download [NetStreamV5-v5.6.2.rbxmx](https://raw.githubusercontent.com/RobloxDev2027/NetStream/main/NetStreamV5-v5.6.2.rbxmx).
 2. In Studio, import the model using **Insert from File**.
 3. Move the root ModuleScript into `ReplicatedStorage` and rename it to `NetStream`.
 4. Keep the `Binary` child ModuleScript inside it.
@@ -535,6 +535,8 @@ Other controls: `Start()`, `IsStarted()`, `Flush()`, `FlushTarget(player)` (serv
 
 ## Performance
 
+Version 5.6.2-preview.1 improves per-peer immediate scheduling and receive-header validation without changing the packet format. The measurements below predate this patch; fresh Studio measurements are required.
+
 The protocol's standard single-route header is 8 bytes. Same-route U16 batching amortizes that header. Illustrative sizes for a single packet, excluding Roblox transport overhead:
 
 | U16 messages | Raw payload | Encoded packet | Payload efficiency |
@@ -547,7 +549,7 @@ The protocol's standard single-route header is 8 bytes. Same-route U16 batching 
 
 The bulk figures are theoretical, assuming all values fit in one same-route packet without fragmentation or cross-route framing. Actual size depends on schemas, rate limits, queue limits and packing decisions.
 
-In a Studio RTT test of v5.6.1-preview.1, individual U16 requests and echoes each reported 10 encoded bytes per direction. Observed RTT was generally around 49–51 ms, with isolated samples of 32.84 ms and 33.27 ms. The run disconnected before the planned final summary. These are observations from one environment, not a latency guarantee or a cross-library performance claim.
+In a Studio RTT test of the previous v5.6.1-preview.1, individual U16 requests and echoes each reported 10 encoded bytes per direction. Observed RTT was generally around 49–51 ms, with isolated samples of 32.84 ms and 33.27 ms. The run disconnected before the planned final summary. These are observations from one environment, not a latency guarantee or a cross-library performance claim.
 
 For meaningful comparisons, measure native transport RTT, warmed-up p50/p95/p99, delivered messages, encoded bytes per message, CPU and memory under equivalent workloads. A sequential ping-pong test does not establish maximum batching throughput.
 
@@ -582,7 +584,7 @@ NetStream/
 │   └── NetStream/
 │       ├── init.lua
 │       └── Binary.lua
-├── NetStreamV5-v5.6.1.rbxmx
+├── NetStreamV5-v5.6.2.rbxmx
 ├── default.project.json
 └── README.md
 ```

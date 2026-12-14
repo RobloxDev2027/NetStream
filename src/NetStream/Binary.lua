@@ -461,14 +461,19 @@ function Binary.Encode(schema: any, id: number, rows: {any}, first: number, coun
 	assert(pos == HEADER * 8 + bits, "Encoder size mismatch")
 	return data
 end
-function Binary.Header(data: any): (number, number, number)
-	assert(typeof(data) == "buffer", "Expected buffer")
+-- Non-throwing header inspection for the receive hot path.
+function Binary.TryHeader(data: any): (number?, number?, number?)
+	if typeof(data) ~= "buffer" then return nil, nil, nil end
 	local size = buffer.len(data)
-	assert(size >= HEADER and size <= MAX_BYTES and buffer.readu8(data, 0) == MAGIC, "Unsupported packet format")
+	if size < HEADER or size > MAX_BYTES or buffer.readu8(data, 0) ~= MAGIC then return nil, nil, nil end
 	local id = buffer.readu16(data, 1)
-	local hash = buffer.readu32(data, 3)
 	local count = buffer.readu8(data, 7)
-	assert(id ~= 0 and count ~= 0, "Invalid packet header")
+	if id == 0 or count == 0 then return nil, nil, nil end
+	return id, buffer.readu32(data, 3), count
+end
+function Binary.Header(data: any): (number, number, number)
+	local id, hash, count = Binary.TryHeader(data)
+	assert(id ~= nil and hash ~= nil and count ~= nil, "Invalid or unsupported packet header")
 	return id, hash, count
 end
 function Binary.Decode(schema: any, id: number, data: buffer, grouped: boolean?): {any}

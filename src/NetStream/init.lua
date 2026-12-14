@@ -7,7 +7,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Binary = require(script:WaitForChild("Binary") :: ModuleScript)
 local IS_SERVER = RunService:IsServer()
 local NetStream = {} :: any
-local VERSION = "5.6.1-preview.1"
+local VERSION = "5.6.2-preview.1"
 local FOLDER = "__NetStreamV5"
 local CLIENT = {} :: any
 
@@ -74,6 +74,8 @@ local cursor: any = nil
 local active, packets, bytesUsed = 0, 0, 0
 stats.BudgetStops = 0
 stats.PacingStops = 0
+stats.TargetFlushes = 0
+stats.BudgetBypasses = 0
 stats.InlineDispatches = 0
 stats.InlineFallbacks = 0
 stats.DirectScalars = 0
@@ -377,29 +379,61 @@ local function sendBatch(b: any, lossy: boolean): string
 	b.preferUnreliable = not lossy
 	return "sent"
 end
+-- Try both transports before declaring a peer blocked. A large reliable packet
+-- must not prevent a smaller unreliable packet from fitting the remaining budget.
+local function servicePeer(b: any): string
+	local first = sendBatch(b, b.preferUnreliable)
+	if first == "sent" then return first end
+	local second = sendBatch(b, not b.preferUnreliable)
+	if second == "sent" then
+		if first == "budget" then stats.BudgetBypasses += 1 end
+		return second
+	end
+	if first == "budget" or second == "budget" then return "budget" end
+	if first == "paced" or second == "paced" then return "paced" end
+	return "empty"
+end
+
 local function drain(target: any?)
 	if stats.PendingRPC > 0 then sweep(nil, nil) end
 	if not cursor then return end
-	local rounds, turns = config.MaxPacketsPerFlush, active
+	if target then
+		local b = buckets[target]
+		if not b then return end
+		if not playerAlive(b.key) then discardBucket(b.key); return end
+		stats.TargetFlushes += 1
+		for _ = 1, config.MaxPacketsPerFlush do
+			if packets >= config.MaxPacketsPerHeartbeat then stats.BudgetStops += 1; break end
+			local status = servicePeer(b)
+			if status == "budget" then stats.BudgetStops += 1 end
+			if queueCount(b.reliable) + queueCount(b.unreliable) == 0 then unlink(b); break end
+			if status ~= "sent" then break end
+		end
+		return
+	end
+	local visits = active * config.MaxPacketsPerFlush
 	local idle = 0
-	while cursor and rounds > 0 do
+	while cursor and visits > 0 do
 		if packets >= config.MaxPacketsPerHeartbeat then stats.BudgetStops += 1; break end
 		local b = cursor
-		if target and b.key ~= target then break end
+		visits -= 1
 		if not playerAlive(b.key) then
 			discardBucket(b.key)
+			idle = 0
 		else
-			local status = sendBatch(b, b.preferUnreliable)
-			if status == "empty" or status == "paced" then status = sendBatch(b, not b.preferUnreliable) end
-			-- Keep the blocked peer first for the next full byte window.
-			if status == "budget" then stats.BudgetStops += 1; break end
+			local status = servicePeer(b)
+			if status == "budget" then stats.BudgetStops += 1 end
 			cursor = b.next
-			if status == "sent" then idle = 0 else idle += 1 end
-			if queueCount(b.reliable) + queueCount(b.unreliable) == 0 then unlink(b) end
-			if idle >= active then break end
+			if queueCount(b.reliable) + queueCount(b.unreliable) == 0 then
+				unlink(b)
+				idle = 0
+			elseif status == "sent" then
+				idle = 0
+			else
+				idle += 1
+			end
+			if active == 0 or idle >= active then break end
 		end
-		turns -= 1
-		if turns == 0 then rounds -= 1; turns = active end
 	end
 end
 local function flushPeer(peer: any): boolean
@@ -504,7 +538,7 @@ local function queueValues(route: any, key: any, value: any, batch: boolean, imm
 	local preset: any = nil
 	if batch then
 		local size = Binary.HeaderBytes + math.ceil(field.width*n/8)
-		local direct = immediate and not cursor and n <= Binary.MaxCount and packets < config.MaxPacketsPerHeartbeat
+		local direct = immediate and not b and n <= Binary.MaxCount and packets < config.MaxPacketsPerHeartbeat
 			and size <= config.MaxPacketBytes and (not route.Unreliable or size <= 900)
 			and bytesUsed + size <= config.MaxBytesPerHeartbeat and (IS_SERVER or not route.rate or refill(route) >= n)
 		if n <= Binary.MaxCount and table.isfrozen(value) then
@@ -578,7 +612,7 @@ local function enqueue(route: any, peer: any, immediate: boolean, ...: any): boo
 	assert(playerAlive(peer), "Invalid player")
 	local limit = if route.Unreliable then math.min(config.MaxPacketBytes, 900) else config.MaxPacketBytes
 	local key = peerKey(peer)
-	local direct = (immediate or route.Immediate) and cursor == nil
+	local direct = (immediate or route.Immediate) and buckets[key] == nil
 		and packets < config.MaxPacketsPerHeartbeat and (IS_SERVER or not route.rate or (route.schema.scalar ~= nil and refill(route) >= 1))
 		and bytesUsed + (if route.schema.scalar then Binary.HeaderBytes + math.ceil(route.schema.scalar.width / 8) else limit) <= config.MaxBytesPerHeartbeat
 	if direct and route.schema.scalar then
@@ -972,8 +1006,8 @@ local function receive(peer: any, data: any, lossy: boolean)
 		end
 		return
 	end
-	local ok, id, hash, count = pcall(Binary.Header, data)
-	if not ok then stats.MalformedPackets += 1; return end
+	local id, hash, count = Binary.TryHeader(data)
+	if id == nil or hash == nil or count == nil then stats.MalformedPackets += 1; return end
 	admit(peer, data, lossy, key, rate, size, id, hash, count, nil, 0)
 end
 
