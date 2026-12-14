@@ -1,0 +1,12 @@
+{
+  "name": "NetStream",
+  "tree": {
+    "$className": "DataModel",
+    "ReplicatedStorage": {
+      "$className": "ReplicatedStorage",
+      "NetStream": {
+        "$path": "src/NetStream"
+      }
+    }
+  }
+}
