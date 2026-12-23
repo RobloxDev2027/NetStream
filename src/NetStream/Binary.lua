@@ -96,7 +96,7 @@ function Binary.Compile(spec: any): any
 	local count = #spec
 	assert(count <= 64, "Schema limit: 64 fields")
 	for key in next, spec do assert(integer(key) and key >= 1 and key <= count, "Schema must be dense") end
-	local fields = table.create(count)
+	local fields: {any} = table.create(count)
 	local parts = table.create(count)
 	local minBits = 0
 	local fixedBits = 0 :: number?
@@ -113,9 +113,11 @@ function Binary.Compile(spec: any): any
 	local signature = table.concat(parts, "|")
 	local hash = 5381
 	for i = 1, #signature do hash = bit32.bxor((hash * 33) % 4294967296, string.byte(signature, i)) end
-	local scalar = if count == 1 and fields[1].kind == "uint" and not fields[1].optional then fields[1] else nil
+	local scalar: any = if count == 1 and fields[1].kind == "uint" and not fields[1].optional then fields[1] else nil
 	local group = if scalar and scalar.width <= 16 then math.floor(32 / scalar.width) else 1
-	local plan = if scalar then nil else numericPlan(fields, fixedBits)
+	local vectorOnly = count == 1 and fields[1].kind == "vector" and not fields[1].optional
+	-- false selects the aligned Vector3 path. nil selects the generic codec.
+	local plan = if vectorOnly then false elseif scalar then nil else numericPlan(fields, fixedBits)
 	return table.freeze({plan = plan, fields = table.freeze(fields), count = count, signature = signature, hash = hash, minBits = minBits, fixedBits = fixedBits, needsScratch = needsScratch, scalar = scalar, group = group})
 end
 local function prepare(schema: any, maxBytes: number, ...: any): any
@@ -401,8 +403,14 @@ function Binary.EncodeScalar(schema: any, id: number, ...: any): buffer
 	local value = ...
 	local f = schema.scalar
 	assert(integer(value) and value >= 0 and value <= f.hi, "Integer out of range")
-	local data = allocatePacket(schema, id, 1, HEADER + math.ceil(f.width / 8))
-	writeBits(data, HEADER * 8, f.width, value)
+	local width = f.width
+	local data = buffer.create(HEADER + math.ceil(width / 8))
+	buffer.writeu8(data, 0, MAGIC)
+	buffer.writeu16(data, 1, id)
+	buffer.writeu32(data, 3, schema.hash)
+	buffer.writeu8(data, 7, 1)
+	if width == 16 then buffer.writeu16(data, HEADER, value)
+	else buffer.writebits(data, HEADER * 8, width, value) end
 	return data
 end
 function Binary.Encode(schema: any, id: number, rows: {any}, first: number, count: number, grouped: boolean?): buffer
@@ -488,23 +496,31 @@ function Binary.Decode(schema: any, id: number, data: buffer, grouped: boolean?)
 		local padding = limit - pos - expected
 		if padding > 0 then assert(buffer.readbits(data, pos + expected, padding) == 0, "Nonzero padding") end
 	end
-	local rows = table.create(count)
+	-- Exact length and padding are already verified for fixed schemas.
 	if schema.scalar then
 		local width = schema.scalar.width
-		local group = if grouped == false then 1 else schema.group
-		local i = 1
-		while group > 1 and i + group - 1 <= count do
-			local word: number
-			word, pos = readBits(data, pos, width * group, limit)
-			for j = 0, group - 1 do rows[i + j] = {n = 1, bit32.extract(word, j * width, width)} end
-			i += group
+		if count == 1 then return {{n = 1, buffer.readbits(data, 64, width)}} end
+		local values = table.create(count)
+		if width == 16 then
+			for i = 1, count do values[i] = {n = 1, buffer.readu16(data, 6 + i * 2)} end
+		else
+			for i = 1, count do
+				values[i] = {n = 1, buffer.readbits(data, pos, width)}
+				pos += width
+			end
 		end
-		while i <= count do
-			local value: number
-			value, pos = readBits(data, pos, width, limit)
-			rows[i] = {n = 1, value}
-			i += 1
+		return values
+	end
+	local rows = table.create(count)
+	if schema.plan == false then
+		local at = HEADER
+		for i = 1, count do
+			local x, y, z = buffer.readf32(data, at), buffer.readf32(data, at+4), buffer.readf32(data, at+8)
+			assert(math.isfinite(x) and math.isfinite(y) and math.isfinite(z), "Nonfinite Vector3")
+			rows[i] = {n = 1, vector.create(x, y, z)}
+			at += 12
 		end
+		return rows
 	elseif schema.plan then
 		for i = 1, count do
 			local row: any = table.create(schema.count)

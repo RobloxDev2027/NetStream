@@ -1,5 +1,15 @@
 # Changelog
 
+## 6.0.0-beta.1
+
+- Add adaptive heartbeat shares, persistent per-frame peer spend, optional early flushes and a hard byte ceiling. Keep alternating transports and priority aging. Count a heartbeat dispatch slice against its configured budget.
+- Retain failed queued reliable events and bundles until a later frame. Restore client pacing credit when deferring a failed queued send. Preserve separate RPC failure and state retry paths.
+- Compact queue prefixes in place. Attach dispatch metadata to private rows. Limit temporary tuple storage to available entries. Delay state patch allocation until a changed field fits.
+- Bound the frozen array cache at 64 route entries with FIFO replacement and weak input references. Reuse a singleton broadcast packet only for its own queued snapshot.
+- Add fixed-width unsigned and aligned Vector3 decoding, direct scalar writes and exported event and request types. Keep the original schema hashes and eight-byte packet format.
+- Enforce increasing authorized server RPC request IDs per route and peer. Offer optional extended IDs. Reuse the registered handler wrapper. Support state wraparound and isolate yielding state listeners.
+- Add profiling, queue, cache and retry counters. Include the test adapter, CLI benchmarks and Studio RTT scripts. Move the transport to a separate v6 folder.
+
 ## 5.6.2-preview.1
 
 - Fix targeted flushes stopping when an unrelated peer owns the global queue cursor.

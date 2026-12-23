@@ -1,15 +1,22 @@
-# NetStreamV2
+# NetStream v6
 
 **Typed, performance-oriented networking for Roblox.**
 
-![Version](https://img.shields.io/badge/version-5.6.2--preview.1-blue)
+![Version](https://img.shields.io/badge/version-6.0.0--beta.1-blue)
 ![Language](https://img.shields.io/badge/language-Luau-00A2FF)
 ![Platform](https://img.shields.io/badge/platform-Roblox-lightgrey)
-![Status](https://img.shields.io/badge/status-preview-orange)
+![Status](https://img.shields.io/badge/status-beta-orange)
 
-NetStreamV2 is a binary networking library built around explicit schemas, compact packet encoding, per-peer queues, and server-authoritative communication. It provides reliable and unreliable events, request/response calls, state replication, and server-controlled UI actions through one API.
+NetStream v6 is a binary networking library built around explicit schemas, compact packet encoding, per-peer queues, and server-authoritative communication. It provides reliable and unreliable events, request/response calls, state replication, and server-controlled UI actions through one API.
 
-**Current version:** `5.6.2-preview.1`. This is a preview implementation; validate it in your own experience before production use.
+**6.0.0-beta.1** is available for Studio testing. Install matching copies on both sides. See the [migration guide](MIGRATION.md), [changes](CHANGELOG.md), [test instructions](tests/README.md) and [verification report](VERIFICATION.md) before deployment.
+
+## What changes in v6
+
+- Busy servers divide the heartbeat byte budget across active peers under pressure. A hard per-peer ceiling also applies to direct sends and manual flushes.
+- Queued reliable events survive a failed send attempt. Monitor retry counters and handle backpressure when a destination stays blocked.
+- Vector3 and unsigned batch decoding use specialized paths. Identical singleton broadcasts reuse one encoded payload for all eligible recipients.
+- Server RPC handlers reject repeated request IDs per peer and route. Optional wide IDs extend the lifetime of busy sessions.
 
 ## Contents
 
@@ -50,7 +57,7 @@ NetStreamV2 is a binary networking library built around explicit schemas, compac
 
 ### Roblox Studio
 
-1. Download [NetStreamV5-v5.6.2.rbxmx](https://raw.githubusercontent.com/RobloxDev2027/NetStream/main/NetStreamV5-v5.6.2.rbxmx).
+1. Locate [NetStreamV6-v6.0.0.rbxmx](NetStreamV6-v6.0.0.rbxmx) in this beta package.
 2. In Studio, import the model using **Insert from File**.
 3. Move the root ModuleScript into `ReplicatedStorage` and rename it to `NetStream`.
 4. Keep the `Binary` child ModuleScript inside it.
@@ -358,7 +365,7 @@ end
 
 - `rpc:RequestClient(player, callback, ...)` sends a server-to-client request; bind its handler on the client without an authorization argument.
 - A request handle exposes `Cancel()` and `IsPending()`.
-- Local admission failures include busy, queue_full and exhausted. Callback statuses include ok, timeout, remote_error and cancelled.
+- Local admission failures include busy, queue_full and exhausted. Callback statuses include ok, timeout, remote_error, cancelled, send_failed, disconnected and destroyed.
 - RPC handlers must not yield. Authorization failure can result in a timeout rather than an application-level reply. Do not use a client RPC response as proof of entitlement or authoritative game state.
 
 ## State replication
@@ -496,6 +503,11 @@ NetStream.Configure({
 | DispatchMaxPerSlice | 128 |
 | DispatchSliceSeconds | 0.0005 |
 | DispatchSlicesPerHeartbeat | 4 |
+| AdaptiveScheduling | true |
+| MaxPeerBytesPerHeartbeat | 67108864 |
+| EarlyFlush | false |
+| Profile | false |
+| WideRPC | false |
 | MaxPendingRPC | 512 |
 | MaxPeerRPC | 32 |
 
@@ -519,6 +531,8 @@ print("Inline fallbacks:", Stats.InlineFallbacks)
 
 Counters are local to each runtime and cumulative. Subtract two snapshots to measure a workload. SentBytes and ReceivedBytes track encoded NetStream buffers, not all underlying Roblox transport bytes. For route queue details, use `GetQueueStats(player)` on the server or `GetQueueStats()` on the client.
 
+With `Profile = true`, subtract snapshots of `EncodeSeconds` (queued tuple and flat batches), `DecodeSeconds` (general decode), `QueueSeconds` (entire drain), `DispatchSeconds` and `DispatchWaitSeconds` (deferred jobs). Divide wait time by the change in `DispatchTimed` for mean queue delay. Timers overlap and exclude direct sends, specialized receive paths or inline callbacks where applicable. `HeapKiB` samples the entire VM. Compute rates from counter changes divided by elapsed seconds. `CacheHits`, `CacheMisses` and `CacheEvictions` describe frozen batches. `BroadcastReuses` counts shared packet sends. `PeerBudgetStops`, `PressureFrames`, `DeferredReliable` and `RetryStops` distinguish scheduling pressure from send failures.
+
 The codec can also encode and decode a typed tuple without sending a message:
 
 ```lua
@@ -535,7 +549,7 @@ Other controls: `Start()`, `IsStarted()`, `Flush()`, `FlushTarget(player)` (serv
 
 ## Performance
 
-Version 5.6.2-preview.1 improves per-peer immediate scheduling and receive-header validation without changing the packet format. The measurements below predate this patch; fresh Studio measurements are required.
+The [benchmark report](VERIFICATION.md) compares the beta to v5.6.2-preview.1 under the standalone Luau CLI. Studio RTT and transport bandwidth remain unmeasured.
 
 The protocol's standard single-route header is 8 bytes. Same-route U16 batching amortizes that header. Illustrative sizes for a single packet, excluding Roblox transport overhead:
 
@@ -584,9 +598,13 @@ NetStream/
 │   └── NetStream/
 │       ├── init.lua
 │       └── Binary.lua
-├── NetStreamV5-v5.6.2.rbxmx
+├── NetStreamV6-v6.0.0.rbxmx
 ├── default.project.json
+├── tests/
+├── MIGRATION.md
+├── CHANGELOG.md
+├── VERIFICATION.md
 └── README.md
 ```
 
-The Luau files and Roblox model contain the preview implementation. No formal license has been added to this repository. For bugs or improvement suggestions, use [GitHub Issues](https://github.com/RobloxDev2027/NetStream/issues) and include the version, minimal reproduction, expected behavior and relevant diagnostic counters.
+The Luau files and Roblox model contain the beta implementation. No formal license has been added to this repository. For bugs or improvement suggestions, use [GitHub Issues](https://github.com/RobloxDev2027/NetStream/issues) and include the version, minimal reproduction, expected behavior and relevant diagnostic counters.
