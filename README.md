@@ -2,21 +2,21 @@
 
 **Typed, performance-oriented networking for Roblox.**
 
-![Version](https://img.shields.io/badge/version-6.1.0--beta.1-blue)
+![Version](https://img.shields.io/badge/version-6.2.0--beta.1-blue)
 ![Language](https://img.shields.io/badge/language-Luau-00A2FF)
 ![Platform](https://img.shields.io/badge/platform-Roblox-lightgrey)
 ![Status](https://img.shields.io/badge/status-beta-orange)
 
 NetStream v6 is a binary networking library built around explicit schemas, compact packet encoding, per-peer queues, and server-authoritative communication. It provides reliable and unreliable events, request/response calls, state replication, and server-controlled UI actions through one API.
 
-**6.1.0-beta.1** is available for Studio testing. Install matching copies on both sides. See the [migration guide](MIGRATION.md), [changes](CHANGELOG.md), [test instructions](tests/README.md) and [verification report](VERIFICATION.md) before deployment.
+**6.2.0-beta.1** is available for Studio testing. Install matching copies on both sides. See the [migration guide](MIGRATION.md), [changes](CHANGELOG.md), [test instructions](tests/README.md) and [verification report](VERIFICATION.md) before deployment.
 
-## What changes in v6.1
+## What changes in v6.2
 
-- Failed submissions preserve client rate credits. Registered RPC and UI routes must have enough room for the smallest legal message.
-- Bundle validation checks every route before dispatch. Disconnecting releases pending work and disconnected callback references.
-- Single unsigned packets now count toward ReceivedBatches. Eligible events can use an opt-in four-byte header.
-- T.QuantizedVector3 provides explicit fixed-point compression. The original Vector3 codec remains unchanged.
+- Receive homogeneous batches through one queue entry while retaining the original per-message callbacks and server policy checks. Clients can opt into one frozen array per packet with `ConnectBatch`.
+- Check the entire cross-route bundle against the receiver’s budgets before dispatch. Enable `CompactBundles` for shorter UInt entries on matched clients.
+- Encode signed and unsigned variable-length integers, Vector2, Color3, UDim, UDim2, Rect, NumberRange and CFrame. Choose compressed colors or rotations explicitly.
+- Index pending LatestOnly updates by route and share immutable broadcast entries. The [verification report](VERIFICATION.md) includes latency caveats and results from 100 simulated clients.
 
 ## Core v6 behavior
 
@@ -64,7 +64,7 @@ NetStream v6 is a binary networking library built around explicit schemas, compa
 
 ### Roblox Studio
 
-1. Locate [NetStream-v6.1.0-beta.1.rbxmx](NetStream-v6.1.0-beta.1.rbxmx) in this beta package.
+1. Locate [NetStream-v6.2.0-beta.1.rbxmx](NetStream-v6.2.0-beta.1.rbxmx) in this beta package.
 2. In Studio, import the model using **Insert from File**.
 3. Move the root ModuleScript into `ReplicatedStorage` and rename it to `NetStream`.
 4. Keep the `Binary` child ModuleScript inside it.
@@ -82,7 +82,7 @@ Do not create the transport RemoteEvents manually. NetStream initializes its tra
 Clone the repository and use the included `default.project.json`. The project maps `src/NetStream` into `ReplicatedStorage.NetStream`.
 
 ```sh
-git clone --branch netstream-6.1-beta.1 https://github.com/RobloxDev2027/NetStream.git
+git clone --branch netstream-6.2-beta.1 https://github.com/RobloxDev2027/NetStream.git
 cd NetStream
 rojo serve
 ```
@@ -203,6 +203,15 @@ Access schema descriptors through `NetStream.Types`.
 | `T.Bool` | One bit. |
 | `T.F32` | 32-bit floating-point value. |
 | `T.F64` | 64-bit floating-point value. |
+| `T.VarUInt` | Unsigned 32-bit value, 1–5 bytes using canonical base-128. |
+| `T.VarInt` | Signed 32-bit value, 1–5 bytes using ZigZag and canonical base-128. |
+| `T.Vector2` | Two float32 coordinates. |
+| `T.Color3` | Three finite float32 components. |
+| `T.Color3U8` | RGB rounded to 8 bits per channel. Inputs must be in [0, 1]. |
+| `T.UDim`, `T.UDim2` | Each dimension uses a float32 scale and a signed 32-bit offset. |
+| `T.NumberRange`, `T.Rect` | Ordered min and max, in 2 or 4 float32 components. |
+| `T.CFrame` | Three position and nine rotation float32 values, 48 bytes. |
+| `T.PackedCFrame` | Float32 position and a 47-bit rotation, 143 bits before padding. |
 | `T.Vector3` | Three 32-bit floating-point components. |
 | `T.QuantizedVector3(bits, fractionalBits)` | Three signed fixed-point components. Choose 2–24 bits per axis and 0–24 fractional bits. |
 | `T.String` | 16-bit byte length followed by string bytes. |
@@ -217,6 +226,12 @@ local Schema = {T.U32, T.Range(1, 10), T.Bool, T.Optional(T.String)}
 ```
 
 Declare the same schema in the same order on both peers. Use `Range` when the legal value domain is smaller than a conventional integer width.
+
+### Choosing a representation
+
+Use VarUInt for values that usually fit below 128. VarInt uses one byte from −64 through 63. Both can exceed the four bytes of U32 or I32 when values are large. Decoding rejects truncated, overflowing and overlong integers. Fields can begin at any bit offset.
+
+CFrame codecs accept finite positions and proper rotation matrices with row norm-squared, dot-product and determinant tolerances of 0.001. PackedCFrame stores the index of the largest absolute quaternion component and three signed, 15-bit quantized components. It reconstructs the omitted positive component after sign normalization. A standalone encoded frame occupies 26 bytes including standard framing, compared with 56 for CFrame. Select it for visuals that can tolerate angular error. The [test results](VERIFICATION.md) describe the observed error and pending Studio checks. Color3U8 has a per-channel rounding error up to 1/510 plus float32 rounding. Ordinary Color3 and CFrame remain separate choices.
 
 ### Choosing a position precision
 
@@ -290,7 +305,23 @@ local Samples = NetStream.Event("Samples", {
 local Accepted = Samples:FireBatchClient(player, {10, 20, 30, 40})
 ```
 
-The client registers the identical route and receives one callback per decoded value. Bulk sends also support `FireBatchServer`, `FireBatchClientNow` and `FireBatchServerNow`. Rate, queue and packet limits still apply.
+With `Connect`, the client registers the identical route and receives one callback per decoded value. Bulk sends also support `FireBatchServer`, `FireBatchClientNow` and `FireBatchServerNow`. Rate, queue and packet limits still apply.
+
+### Receive one array per packet
+
+For a client that processes many samples together, register the following listener on the same Samples route.
+
+```lua
+local subscription = Samples:ConnectBatch(function(values)
+    for _, sample in values do
+        consume(sample)
+    end
+end)
+```
+
+Use a synchronous function for `consume`. The array is frozen and can contain a single value. Packet boundaries can split or combine application sends. A batch subscription is exclusive and supports incoming client routes with a single required UInt, Bool or Vector3 field. Internal routes and LatestOnly are excluded. Disconnect the subscription before switching modes. Drain traffic before switching because pending messages are not transferred to a replacement subscription. Server handlers still receive one value at a time and validate each sample separately.
+
+DispatchBacklog counts pending messages, while DispatchJobs counts physical queue entries. FlatPackets counts homogeneous multi-value decodes. BatchCallbacks counts packet callback invocations. A packet callback processes its whole array in one call and charges the slice for all of its messages. Large batches can exceed the remaining slice allowance in that call. Use ordinary listeners for per-value time slicing.
 
 | Priority | Suggested usage |
 | --- | --- |
@@ -485,9 +516,15 @@ Enable this on **both** peers before creating routes, with the same version on e
 NetStream.Configure({CompactUInt = true})
 ```
 
-A singleton ordinary event with one required UInt field can use a four-byte header. The 0xA7 tag specifies a single unsigned value. The next two bytes carry the little-endian route ID and the last byte carries the exact bit width. Receivers check direction, transport, width, length, zero padding and the registered route. Other formats retain their existing headers. Internal routes, LatestOnly, standalone codecs, bundles and multi-value batches keep standard framing. Keep room for a full standard packet in queue and packet limits. Size estimates for queued data are conservative. An older client rejects a compact frame. Roll out both copies together.
+A singleton ordinary event with one required UInt field can use a four-byte header. The 0xA7 tag specifies a single unsigned value. The next two bytes carry the little-endian route ID and the last byte carries the exact bit width. Receivers check direction, transport, width, length, zero padding and the registered route. Other formats retain their existing headers. Internal routes, LatestOnly, standalone codecs and multi-value batches keep standard framing. Bundles have a separate switch. Keep room for a full standard packet in queue and packet limits. Size estimates for queued data are conservative. An older client rejects a compact frame. Roll out both copies together.
 
 `NetStream.ClearCache()` invalidates the bounded descriptor and frozen-array caches. It leaves registered routes and accepted queue snapshots intact. CompactSent counts submitted compact packets. CompactReceived counts admitted compact packets.
+
+### Compact bundles
+
+Set `CompactBundles = true` on both ends alongside `CrossRouteBatching = true`. This switch is independent of CompactUInt and defaults to false. Reliable server-to-client UInt bundles use tag 0xA8, one byte of count, and one entry per message. Each entry has a little-endian 16-bit route ID, an 8-bit width and the unsigned value with zero padding. Only the required UInt schema with exactly that width can match. The receiver accepts standard 0xA6 bundles in either mode. A mismatched client rejects 0xA8. Eight U16 samples on eight different eligible routes occupy 42 encoded bytes compared with 74 in a standard bundle.
+
+Admission covers the whole packet. If the rate, dispatch backlog or byte ceiling is exceeded, the receiver rejects the whole bundle before any callbacks run. This does not create a transaction for game code, roll back callbacks or guarantee application delivery. Check DispatchDrops, DispatchByteDrops and RateLimitedPackets. CompactBundlesSent and CompactBundlesReceived track the new format.
 
 ## Configuration
 
@@ -509,6 +546,7 @@ NetStream.Configure({
 | Option | Default |
 | --- | ---: |
 | CompactUInt | false |
+| CompactBundles | false |
 | GroupedPacking | true |
 | CrossRouteBatching | true |
 | DeferredDispatch | true |
@@ -574,9 +612,11 @@ print(buffer.len(Encoded), Value, Enabled)
 
 Other controls: `Start()`, `IsStarted()`, `Flush()`, `FlushTarget(player)` (server; omit player on client), and `Destroy()`. Destroy shuts down the shared library instance; do not call it just to disconnect one route.
 
+For a codec with one required UInt, Bool or Vector3 field, `EncodeBatch(values)` accepts 1–255 dense values and creates a standard packet. `DecodeBatch(data)` returns a flat array. `TryDecodeBatch(data)` returns a success flag followed by the array or error. These standalone methods use the regular packet header with the codec route and schema. They do not handle compact transport frames.
+
 ## Performance
 
-The [benchmark report](VERIFICATION.md) compares the beta to v6.0.0-beta.1 under the standalone Luau CLI. Studio RTT and transport bandwidth remain unmeasured.
+The [benchmark report](VERIFICATION.md) compares the beta to v6.1.0-beta.1 under the standalone Luau CLI. Studio RTT and transport bandwidth remain unmeasured.
 
 The protocol's standard single-route header is 8 bytes. Same-route U16 batching amortizes that header. Illustrative sizes for a single packet, excluding Roblox transport overhead:
 
@@ -626,7 +666,7 @@ NetStream/
 │   └── NetStream/
 │       ├── init.lua
 │       └── Binary.lua
-├── NetStream-v6.1.0-beta.1.rbxmx
+├── NetStream-v6.2.0-beta.1.rbxmx
 ├── default.project.json
 ├── tests/
 ├── MIGRATION.md

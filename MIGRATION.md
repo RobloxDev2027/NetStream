@@ -1,3 +1,13 @@
+# Upgrade from 6.1.0-beta.1 to 6.2.0-beta.1
+
+1. Replace NetStream and Binary together in a fresh server. Keep identical route declarations on both ends. Existing CompactUInt and WideRPC settings remain independent of CompactBundles.
+2. Keep CompactBundles disabled while comparing results. Existing event schemas keep their standard encodings. A full receiver now rejects a complete cross-route packet when even one extra entry would exceed admission limits. Monitor dispatch and rate counters.
+3. For client-side bulk processing, choose an unused incoming UInt, Bool or Vector3 route. ConnectBatch receives one immutable array per packet. Existing Connect handlers require no changes. One batch invocation can exceed a per-slice message target. Keep callbacks short.
+4. Change both peers before using new field types or enabling CompactBundles. Legacy clients reject the new frame tag. Leave full CFrame or Color3 in place when quantization is unacceptable. Validate the new Roblox constructors in Studio before release.
+5. To revert, restore the 6.1 schemas, replace batch listeners with ordinary listeners, remove new options, and deploy the previous two modules together. No persisted data is changed.
+
+The historical instructions below describe earlier betas.
+
 # From 6.0.0-beta.1 to 6.1.0-beta.1
 
 1. Import NetStream-v6.1.0-beta.1.rbxmx as ReplicatedStorage.NetStream with its Binary child. Replace both sides together in a fresh test server. Keep CompactUInt off for the initial comparison.

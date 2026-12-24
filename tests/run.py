@@ -7,6 +7,15 @@ exe = os.environ.get('LUAU','luau')
 def run(file):
     args = [a for a in sys.argv[1:] if a not in ('--million','--only-tests','--only-bench')]
     subprocess.run([exe,'-O2',*args,str(file)],check=True)
+def datatypes():
+    source = Path("src/NetStream/Binary.lua").read_text(encoding="utf-8")
+    harness = Path("tests/datatypes.luau").read_text()
+    with tempfile.NamedTemporaryFile('w',suffix='.luau',dir='tests',delete=False,encoding='utf-8') as tmp:
+        tmp.write(harness.replace("-- BINARY HERE",source))
+    try:
+        run(Path(tmp.name).relative_to(root))
+    finally:
+        Path(tmp.name).unlink()
 def network(src,test,wide=False):
     source = Path(src+'/init.lua').read_text(encoding='utf-8')
     if test == 'counters':
@@ -24,6 +33,11 @@ def network(src,test,wide=False):
         Path(tmp.name).unlink()
 if '--only-bench' not in sys.argv:
     run('tests/codec.luau')
+    run('tests/integers.luau')
+    datatypes()
+    network('src/NetStream','bundle-limits')
+    network('src/NetStream','flat')
+    network('src/NetStream','bundles')
     network('src/NetStream','edge')
     network('src/NetStream','regressions')
     network('src/NetStream','recovery')
@@ -34,9 +48,13 @@ if '--only-bench' not in sys.argv:
     if '--million' in sys.argv:
         run('tests/million-codec.luau')
         network('src/NetStream','million-network',True)
+        network("src/NetStream","multiclient")
 if '--only-tests' not in sys.argv:
     print("Version\tp50us\tp95us\tp99us\tmsg/s\tpackets/s\tB/msg\theapDeltaKiB",flush=True)
-    for src in ('tests/v6','src/NetStream'):
+    for src in ('tests/v61','src/NetStream'):
         network(src,'transport')
-    print("Case\tv6.0 ns\tv6.1 ns\tchange",flush=True)
+    print("Case\tv6.1 ns\tv6.2 ns\tchange",flush=True)
     run('tests/bench.luau')
+    print("Version\tReceive case\tns per call or batch",flush=True)
+    for src in ('tests/v61','src/NetStream'):
+        network(src,'receive-bench')

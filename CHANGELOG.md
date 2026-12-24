@@ -1,5 +1,13 @@
 # Changelog
 
+## 6.2.0-beta.1
+
+- Admit cross-route bundles as a unit under rate, message and byte pressure. Add optional 0xA8 framing for UInt bundles.
+- Add validated flat decoding and ConnectBatch for clients. Retain per-item policy checks on server receive, per-message accounting and ordered callback dispatch.
+- Add a direct unsigned CreateCodec decoder, standalone batch methods, canonical variable integers and nine Roblox field descriptors. Compressed color and rotation formats are explicit choices.
+- Share non-replaceable broadcast entries and index queued LatestOnly replacements per route.
+- Include a 100-client simulation with distinct client decoders, a Studio test place generator and benchmark fixtures based on 6.1.0-beta.1.
+
 ## 6.1.0-beta.1
 
 - Restore rate credits on failed immediate sends by charging only successful submissions. Count UInt singletons on receipt.

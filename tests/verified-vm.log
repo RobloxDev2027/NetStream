@@ -1,4 +1,11 @@
 codec checks	1611720
+variable integers passed
+CFrame stand-ins 50006, max error in degrees	0.008046237655268322
+bundle backlog	0	0	2	0
+bundle bytes	0	0	2	0
+bundle rate	0	0	0	1
+bulk codecs, logical backlog, per-item policies and state sizes passed
+bundle sizes, retry, inline and truncation passed
 edge cases passed
 PASS	singleton receive counters
 PASS	direct scalar retry
@@ -22,3 +29,5 @@ randomized boundary tuples	1000000
 simulated server queue deliveries	1000000
 RPC requests and state writes	500000	500000
 mixed listener lifecycle deliveries	1000000
+100 isolated clients: samples, latest submissions, delivered latest, replies, bundled values	1000000	1000000	100000	2000	200000
+VM heap KiB after collection every 250 frames	5723,5722,5723,5722
