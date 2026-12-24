@@ -1,5 +1,22 @@
 # Changelog
 
+## 6.2.0-beta.1
+
+- Admit cross-route bundles as a unit under rate, message and byte pressure. Add optional 0xA8 framing for UInt bundles.
+- Add validated flat decoding and ConnectBatch for clients. Retain per-item policy checks on server receive, per-message accounting and ordered callback dispatch.
+- Add a direct unsigned CreateCodec decoder, standalone batch methods, canonical variable integers and nine Roblox field descriptors. Compressed color and rotation formats are explicit choices.
+- Share non-replaceable broadcast entries and index queued LatestOnly replacements per route.
+- Include a 100-client simulation with distinct client decoders, a Studio test place generator and benchmark fixtures based on 6.1.0-beta.1.
+
+## 6.1.0-beta.1
+
+- Restore rate credits on failed immediate sends by charging only successful submissions. Count UInt singletons on receipt.
+- Verify all bundle route IDs, widths and signatures before dispatch. Release peer jobs on removal and detach listener references on disconnect.
+- Check RPC and SecureUI minimum sizes before registering routes. Bound single-route batch sizes by configured peer backlog and message limits.
+- Add opt-in four-byte UInt singleton headers and a quantized Vector3 field. Keep standard framing enabled by default.
+- Accelerate scalar decoding and reuse complete broadcast frames without allocating a row list for every remaining peer. Bound immutable descriptor caching and add ClearCache.
+- Include direct v6.0 comparisons, focused regressions, fault recovery, sender boundaries and six million workload operations. Studio verification is pending.
+
 ## 6.0.0-beta.1
 
 - Add adaptive heartbeat shares, persistent per-frame peer spend, optional early flushes and a hard byte ceiling. Keep alternating transports and priority aging. Count a heartbeat dispatch slice against its configured budget.

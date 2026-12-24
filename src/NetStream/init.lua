@@ -7,7 +7,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Binary = require(script:WaitForChild("Binary") :: ModuleScript)
 local IS_SERVER = RunService:IsServer()
 local NetStream = {} :: any
-local VERSION = "6.0.0-beta.1"
+local VERSION = "6.2.0-beta.1"
 local FOLDER = "__NetStreamV6"
 local CLIENT = {} :: any
 
@@ -44,6 +44,8 @@ local defaults: any = table.freeze({
 	DispatchMaxPerSlice = 128,
 	DispatchSliceSeconds = 0.0005,
 	DispatchSlicesPerHeartbeat = 4,
+	CompactUInt = false,
+	CompactBundles = false,
 	GroupedPacking = true,
 	CrossRouteBatching = true,
 	DeferredDispatch = true,
@@ -52,7 +54,7 @@ local defaults: any = table.freeze({
 local config = table.clone(defaults) :: any
 local stats = {} :: any
 for _, name in {
-	"EarlyFlushes", "BroadcastReuses", "EncodeSeconds", "PeerBudgetStops", "RetryStops", "DeferredReliable", "PressureFrames",
+	"CompactBundlesSent", "CompactBundlesReceived", "FlatPackets", "BatchCallbacks", "CompactSent", "CompactReceived", "EarlyFlushes", "BroadcastReuses", "EncodeSeconds", "PeerBudgetStops", "RetryStops", "DeferredReliable", "PressureFrames",
 	"CacheHits", "CacheMisses", "CacheEvictions", "QueueSeconds", "DecodeSeconds",
 	"DispatchSeconds", "DispatchWaitSeconds", "DispatchTimed", "ReplayRejected",
 	"Queued", "Rejected", "SentMessages", "SentBytes",
@@ -68,7 +70,7 @@ local buckets = {} :: {[any]: any}
 local ingress = {} :: {[any]: any}
 local peerBacklog = {} :: {[any]: number}
 local jobs = {} :: {[number]: any}
-local head, tail = 1, 0
+local head, tail, waiting = 1, 0, 0
 local queuedMessages, queuedBytes, dispatchBytes = 0, 0, 0
 local running, destroyed, pumping, scheduled, starting = false, false, false, false, false
 local slices = 0
@@ -102,7 +104,15 @@ stats.BundlesSent = 0
 stats.BundlesReceived = 0
 stats.PacketsSaved = 0
 local ranks: any = table.freeze({Background = 1, Normal = 2, High = 3, Urgent = 4})
-local BUNDLE, MAX_ROUTES = 0xA6, 8
+local BUNDLE, MAX_ROUTES, UINT_ONE, UINT_BUNDLE = 0xA6, 8, 0xA7, 0xA8
+local function compactPacket(route: any, value: number): buffer
+	local data = buffer.create(route.unit - 4)
+	buffer.writeu8(data, 0, UINT_ONE)
+	buffer.writeu16(data, 1, route.Id)
+	buffer.writeu8(data, 3, route.flat.width)
+	buffer.writebits(data, 32, route.flat.width, value)
+	return data
+end
 local spare: {any} = {}
 -- Credits survive empty queues and repeated immediate/targeted sends.
 local frame, share = 0, math.huge
@@ -157,8 +167,10 @@ local function queueCount(q: any): number return q.last - q.first + 1 + q.extra 
 local function remove(q: any, count: number)
 	queuedMessages -= count
 	for i = q.first, q.first + count - 1 do
-		queuedBytes -= q.items[i].bytes
-		q.bytes -= q.items[i].bytes
+		local item = q.items[i]
+		queuedBytes -= item.bytes
+		q.bytes -= item.bytes
+		if q.latest and item.route.LatestOnly then q.latest[item.route] = nil end
 		q.items[i] = nil
 	end
 	q.first += count
@@ -193,6 +205,7 @@ local function send(peer: any, data: buffer, lossy: boolean): boolean
 	local remote = (if lossy then unreliable else reliable) :: any
 	if remote == nil then return false end
 	local ok = if IS_SERVER then pcall(remote.FireClient, remote, peer, data) else pcall(remote.FireServer, remote, data)
+	if ok and config.CompactUInt and buffer.readu8(data,0) == UINT_ONE then stats.CompactSent += 1 end
 	return ok
 end
 
@@ -286,26 +299,29 @@ local function selectReady(q: any): boolean
 	return true
 end
 
--- Reliable downlink only. Each singleton carries its ID, schema hash and bit width.
+-- Reliable UInt downlink. Compact entries carry a complete UInt descriptor.
 local function bundle(b: any, q: any, limit: number): boolean
 	local items, first = q.items, q.first
 	local rank = items[first].route.rank
+	local compact = config.CompactBundles
+	local prefix = if compact then 3 else 7
+	local cap = math.min(MAX_ROUTES, config.MaxPeerBacklog, config.MaxMessagesPerSecond)
 	local size, count = 2, 0
 	local previous: any = nil
-	for i = first, math.min(q.last, first + MAX_ROUTES - 1) do
+	for i = first, math.min(q.last, first + cap - 1) do
 		local item = items[i]
 		local route = item.route
 		if route.internal or not route.schema.scalar or route.rank ~= rank or route == previous then break end
 		if item.values and item.first ~= item.last then break end
-		local bytes = route.unit - 1
-		if size + bytes > limit then break end
+		local bytes = route.unit - 8 + prefix
+		if size+bytes > limit or size+bytes+(count+1)*152 > config.MaxDispatchBytes then break end
 		size += bytes
 		count += 1
 		previous = route
 	end
 	if count < 2 then return false end
 	local data = buffer.create(size)
-	buffer.writeu8(data, 0, BUNDLE)
+	buffer.writeu8(data, 0, if compact then UINT_BUNDLE else BUNDLE)
 	buffer.writeu8(data, 1, count)
 	local offset = 2
 	for i = first, first + count - 1 do
@@ -313,16 +329,17 @@ local function bundle(b: any, q: any, limit: number): boolean
 		local route = item.route
 		local width = route.schema.scalar.width
 		buffer.writeu16(data, offset, route.Id)
-		buffer.writeu32(data, offset+2, route.schema.hash)
-		buffer.writeu8(data, offset+6, width)
-		buffer.writebits(data, (offset+7)*8, width, if item.values then item.values[item.first] else item.row[1])
-		offset += route.unit - 1
+		if not compact then buffer.writeu32(data, offset+2, route.schema.hash) end
+		buffer.writeu8(data, offset+prefix-1, width)
+		buffer.writebits(data, (offset+prefix)*8, width, if item.values then item.values[item.first] else item.row[1])
+		offset += route.unit - 8 + prefix
 	end
 	if send(b.key, data, false) then
 		stats.SentMessages += count
 		stats.SentBytes += size
 		stats.SentBatches += 1
 		stats.BundlesSent += 1
+		if compact then stats.CompactBundlesSent += 1 end
 		stats.PacketsSaved += count - 1
 	else
 		stats.SendFailures += count
@@ -345,28 +362,28 @@ local function sendBatch(b: any, lossy: boolean): string
 		if capacity == 0 then stats.PacingStops += 1; return "paced" end
 	end
 	local available = remaining(b.key)
-	if available < (route.unit or q.items[q.first].bytes) then stats.PeerBudgetStops += 1; return "budget" end
-	local limit = math.min(available, config.MaxBytesPerHeartbeat - bytesUsed, config.MaxPacketBytes, if lossy then 900 else Binary.MaxBytes)
-	if (route.unit or q.items[q.first].bytes) > limit then return "budget" end
 	local item = q.items[q.first]
+	local minimum = if route.compact then route.unit-4 else route.unit or item.bytes
+	if available < minimum then stats.PeerBudgetStops += 1; return "budget" end
+	local limit = math.min(available, config.MaxBytesPerHeartbeat - bytesUsed, config.MaxPacketBytes, if lossy then 900 else Binary.MaxBytes)
+	if minimum > limit then return "budget" end
 	if IS_SERVER and q.first < q.last and not lossy and config.CrossRouteBatching and route.schema.scalar
 		and (not item.values or item.first == item.last) and bundle(b, q, limit) then return if b.retryFrame == frame then "retry" else "sent" end
 	if item.values then
 		local count = math.min(capacity, item.last-item.first+1, math.floor((limit-Binary.HeaderBytes)*8/route.flat.width))
-		if not IS_SERVER and route.rate then route.credit -= count end
 		local started = if config.Profile then os.clock() else nil
-		local data = if item.preset and item.first == 1 and count == item.last then item.preset.data else Binary.EncodeValues(route.schema, route.Id, item.values, item.first, count)
+		if route.compact and count < 1 then count = 1 end
+		local data = if route.compact and count == 1 then compactPacket(route, item.values[item.first])
+			elseif item.preset and item.first == 1 and count == item.last then item.preset.data else Binary.EncodeValues(route.schema, route.Id, item.values, item.first, count)
 		if started then stats.EncodeSeconds += os.clock() - started end
 		if send(b.key,data,lossy) then
+			if not IS_SERVER and route.rate then route.credit -= count end
 			stats.SentMessages += count
 			stats.SentBytes += buffer.len(data)
 			stats.SentBatches += 1
 		else
 			stats.SendFailures += count
-			if not lossy then
-				if not IS_SERVER and route.rate then route.credit += count end
-				return blocked(b)
-			end
+			if not lossy then return blocked(b) end
 		end
 		if item.first+count > item.last then
 			q.extra -= count-1
@@ -391,6 +408,30 @@ local function sendBatch(b: any, lossy: boolean): string
 		b.preferUnreliable = not lossy
 		return "sent"
 	end
+	-- A complete shared singleton needs no temporary array of rows.
+	local snapshot = item.row
+	if (snapshot.packet or route.compact) and (capacity == 1 or q.first == q.last
+		or q.items[q.first+1].route ~= route or q.items[q.first+1].values
+		or (route.compact and limit < Binary.HeaderBytes + math.ceil(route.flat.width * 2 / 8))) then
+		local packet = snapshot.packet
+		if packet then
+			stats.BroadcastReuses += 1
+		else
+			packet = compactPacket(route, snapshot[1])
+			if snapshot.broadcast then snapshot.packet = packet end
+		end
+		if send(b.key, packet, lossy) then
+			stats.SentMessages += 1
+			stats.SentBytes += buffer.len(packet)
+			stats.SentBatches += 1
+		else
+			stats.SendFailures += 1
+			if not lossy then return blocked(b) end
+		end
+		remove(q,1)
+		b.preferUnreliable = not lossy
+		return "sent"
+	end
 	local rows: {any} = table.create(math.min(capacity, q.last-q.first+1))
 	local bits, count = 0, 0
 	for i = q.first, math.min(q.last, q.first + capacity - 1) do
@@ -403,18 +444,18 @@ local function sendBatch(b: any, lossy: boolean): string
 	-- A broadcast row is private and immutable after preparation. Cache only
 	-- complete singleton frames, never a per-peer batch or caller-owned buffer.
 	local shared = if count == 1 and rows[1].broadcast then rows[1] else nil
-	local ok, data = true, if shared then shared.packet else nil
+	local ok, data = true, if shared and not route.compact then shared.packet else nil
 	if data then
 		stats.BroadcastReuses += 1
 	else
 		local started = if config.Profile then os.clock() else nil
 		ok, data = pcall(Binary.Encode, route.schema, route.Id, rows, 1, count, config.GroupedPacking)
 		if started then stats.EncodeSeconds += os.clock() - started end
-		if shared and ok then shared.packet = data end
+		if shared and ok and not route.compact then shared.packet = data end
 	end
-	if not IS_SERVER and route.rate then route.credit -= count end
 	local delivered = ok and send(b.key, data, lossy)
 	if delivered then
+		if not IS_SERVER and route.rate then route.credit -= count end
 		stats.SentMessages += count
 		stats.SentBytes += buffer.len(data)
 		stats.SentBatches += 1
@@ -422,7 +463,6 @@ local function sendBatch(b: any, lossy: boolean): string
 		if not ok then packets += 1 end
 		stats.SendFailures += count
 		if not lossy and not route.isRequest and not route.onDrain then
-			if not IS_SERVER and route.rate then route.credit += count end
 			return blocked(b)
 		end
 	end
@@ -526,13 +566,12 @@ local function considerFlush(q: any, rank: number)
 	earlyFrame = frame
 	task.defer(earlyDrain, frame)
 end
-local function queueRow(route: any, key: any, row: any, bytes: number): boolean
+local function queueRow(route: any, key: any, row: any, bytes: number, shared: any?): boolean
 	if route.LatestOnly and buckets[key] then
 		local b = buckets[key]
 		local q = b.unreliable
-		for i = q.first, q.last do
-			local item = q.items[i]
-			if item.route ~= route then continue end
+		local item = q.latest and q.latest[route]
+		if item then
 			local delta = bytes - item.bytes
 			if queuedBytes + delta > config.MaxGlobalQueuedBytes then stats.Rejected += 1; stats.GlobalQueueRejects += 1; return false end
 			if q.bytes + b.reliable.bytes + delta > config.MaxQueuedBytes then stats.Rejected += 1; return false end
@@ -556,7 +595,12 @@ local function queueRow(route: any, key: any, row: any, bytes: number): boolean
 	if route.rank ~= 2 then q.prioritized = true end
 	if q.last >= 64 then bucket.large = true end
 	q.last += 1
-	q.items[q.last] = {route = route, row = row, bytes = bytes}
+	local entry = shared or {route = route, row = row, bytes = bytes}
+	q.items[q.last] = entry
+	if route.LatestOnly then
+		if not q.latest then q.latest = {} end
+		q.latest[route] = entry
+	end
 	q.bytes += bytes
 	stats.Queued += 1
 	queuedMessages += 1; queuedBytes += bytes
@@ -624,11 +668,11 @@ local function queueValues(route: any, key: any, value: any, batch: boolean, imm
 	end
 	local preset: any = nil
 	if batch then
-		local size = Binary.HeaderBytes + math.ceil(field.width*n/8)
-		local direct = immediate and not b and n <= Binary.MaxCount and packets < config.MaxPacketsPerHeartbeat
+		local size = (if route.compact and n == 1 then 4 else Binary.HeaderBytes) + math.ceil(field.width*n/8)
+		local direct = immediate and not b and n <= Binary.MaxCount and n <= route.batchLimit and packets < config.MaxPacketsPerHeartbeat
 			and size <= remaining(key) and size <= config.MaxPacketBytes and (not route.Unreliable or size <= 900)
 			and bytesUsed + size <= config.MaxBytesPerHeartbeat and (IS_SERVER or not route.rate or refill(route) >= n)
-		if n <= Binary.MaxCount and table.isfrozen(value) then
+		if n <= Binary.MaxCount and size <= (if route.Unreliable then math.min(900, config.MaxPacketBytes) else config.MaxPacketBytes) and not (route.compact and n == 1) and table.isfrozen(value) then
 			preset = cache[route]
 			if not preset or preset.ref[1] ~= value then
 				stats.CacheMisses += 1
@@ -645,9 +689,15 @@ local function queueValues(route: any, key: any, value: any, batch: boolean, imm
 			end
 		end
 		if direct then
-			local data = if preset then preset.data else Binary.EncodeCheckedValues(route.schema, route.Id, value, n)
-			if not IS_SERVER and route.rate then route.credit -= n end
+			local data
+			if route.compact and n == 1 then
+				validateBatch(field, value, n)
+				data = compactPacket(route, value[1])
+			else
+				data = if preset then preset.data else Binary.EncodeCheckedValues(route.schema, route.Id, value, n)
+			end
 			if not send(if IS_SERVER then key else nil, data, route.Unreliable) then stats.SendFailures += n; return false end
+			if not IS_SERVER and route.rate then route.credit -= n end
 			stats.DirectBatches += 1
 			stats.SentMessages += n
 			stats.SentBatches += 1
@@ -711,13 +761,21 @@ local function enqueue(route: any, peer: any, immediate: boolean, ...: any): boo
 	local key = peerKey(peer)
 	local direct = (immediate or route.Immediate) and buckets[key] == nil
 		and packets < config.MaxPacketsPerHeartbeat and (IS_SERVER or not route.rate or (route.schema.scalar ~= nil and refill(route) >= 1))
-		and (if route.schema.scalar then Binary.HeaderBytes + math.ceil(route.schema.scalar.width / 8) else limit) <= math.min(remaining(key), config.MaxBytesPerHeartbeat - bytesUsed)
+		and (if route.compact then route.unit-4 elseif route.schema.scalar then Binary.HeaderBytes + math.ceil(route.schema.scalar.width / 8) else limit) <= math.min(remaining(key), config.MaxBytesPerHeartbeat - bytesUsed)
 	if direct and route.schema.scalar then
 		assert(Binary.HeaderBytes + math.ceil(route.schema.scalar.width / 8) <= limit, "Message exceeds transport packet limit")
-		local data = Binary.EncodeScalar(route.schema, route.Id, ...)
-		if not IS_SERVER and route.rate then route.credit -= 1 end
+		local data
+		if route.compact then
+			assert(select("#", ...) == 1, "Expected one unsigned scalar")
+			local value = ...
+			checkValue(route.flat, value)
+			data = compactPacket(route, value)
+		else
+			data = Binary.EncodeScalar(route.schema, route.Id, ...)
+		end
 		stats.DirectScalars += 1
 		if send(peer, data, route.Unreliable) then
+			if not IS_SERVER and route.rate then route.credit -= 1 end
 			stats.SentMessages += 1; stats.SentBytes += buffer.len(data); stats.SentBatches += 1
 			return true
 		end
@@ -789,7 +847,7 @@ function Route:FireClientNow(player: Player, ...: any): boolean assert(IS_SERVER
 local function broadcast(route: any, peers: {any}, except: any, ...: any): number
 	assert(IS_SERVER and running and not destroyed and routes[route.Id] == route and not route.inboundOnly, "Invalid server broadcast")
 	local accepted = 0
-	local row: any = nil
+	local row, shared = nil :: any, nil :: any
 	local bytes = 0
 	for _, peer in peers do
 		if peer == except or not playerAlive(peer) then continue end
@@ -801,8 +859,10 @@ local function broadcast(route: any, peers: {any}, except: any, ...: any): numbe
 				row = Binary.PrepareLimited(route.schema, limit, ...)
 				row.broadcast = #peers > 1
 				bytes = Binary.HeaderBytes + math.ceil(row.bits / 8)
+				-- LatestOnly replacements mutate the queue entry and must stay per peer.
+				if row.broadcast and not route.LatestOnly then shared = {route=route,row=row,bytes=bytes} end
 			end
-			if queueRow(route, peer, row, bytes) then accepted += 1 end
+			if queueRow(route, peer, row, bytes, shared) then accepted += 1 end
 		end
 	end
 	return accepted
@@ -848,11 +908,14 @@ local function disconnect(route: any, node: any)
 	if not node.Connected then return end
 	node.Connected = false
 	clearInbox(node)
+	if route.dispatchNext == node then route.dispatchNext = node.next end
 	if node.prev then node.prev.next = node.next else route.first = node.next end
 	if node.next then node.next.prev = node.prev else route.last = node.prev end
+	node.prev, node.next, node.route, node.callback = nil, nil, nil, nil
 end
 function Route.Connect(self: any, callback: (...any) -> ()): any
 	assert(not destroyed and routes[self.Id] == self and type(callback) == "function", "Invalid callback or route")
+	assert(not self.first or not self.first.batch, "A batch listener owns this route")
 	self.listenerEpoch += 1
 	local node = {Connected = true, callback = callback, prev = self.last, next = nil, once = false, epoch = self.listenerEpoch} :: any
 	if self.last then self.last.next = node else self.first = node end
@@ -861,10 +924,22 @@ function Route.Connect(self: any, callback: (...any) -> ()): any
 	node.route = self
 	return node
 end
+-- Client only. A single subscriber receives a frozen array per packet.
+function Route.ConnectBatch(self: any, callback: ({any}) -> ()): any
+	assert(not IS_SERVER and not self.first and not self.internal and self.flat and not self.outboundOnly,
+		"ConnectBatch needs an unused client UInt, Bool or Vector3 receive route")
+	local node = self:Connect(callback)
+	node.batch = true
+	return node
+end
 function Route:Once(callback: (...any) -> ()): any local node = self:Connect(callback); node.once = true; return node end
 function Route.DisconnectAll(self: any)
 	local node = self.first
-	while node do node.Connected = false; clearInbox(node); node = node.next end
+	while node do
+		local following = node.next
+		disconnect(self, node)
+		node = following
+	end
 	self.first = nil; self.last = nil
 end
 function Route:Inbox(capacity: number): any
@@ -929,6 +1004,15 @@ end
 local function dispatch(route: any, player: any, row: any)
 	if not playerAlive(player) then stats.DisconnectedDrops += 1; return end
 	if not allow(route, player, row) then stats.PolicyRejected += 1; return end
+	if row.batchNode then
+		local node = row.batchNode
+		if node.Connected then
+			if not nonYielding(node.callback, row.values) then stats.CallbackErrors += 1 end
+			stats.BatchCallbacks += 1
+			stats.Dispatched += row.messages
+		end
+		return
+	end
 	local handler = stateHandlers[route]
 	if handler then
 		if IS_SERVER then handler(player, row[1]) else handler(table.unpack(row, 1, row.n)) end
@@ -936,29 +1020,65 @@ local function dispatch(route: any, player: any, row: any)
 		return
 	end
 	local node = route.first
+	-- A queued scalar predating a listener mode change cannot be passed as an array.
+	if node and node.batch then return end
 	local epoch = route.listenerEpoch
 	while node and node.epoch <= epoch and not destroyed and playerAlive(player) do
-		local nextNode = node.next
+		route.dispatchNext = node.next
 		if node.Connected then
+			local callback = node.callback
 			if node.once then disconnect(route, node) end
-			local ok = if IS_SERVER then nonYielding(node.callback, player, table.unpack(row, 1, row.n)) else nonYielding(node.callback, table.unpack(row, 1, row.n))
+			local ok = if IS_SERVER then nonYielding(callback, player, table.unpack(row, 1, row.n)) else nonYielding(callback, table.unpack(row, 1, row.n))
 			if not ok then stats.CallbackErrors += 1 end
 		end
-		node = nextNode
+		node = route.dispatchNext
 	end
+	route.dispatchNext = nil
 	stats.Dispatched += 1
 end
-local function pump()
+-- Every packet belongs to one peer. Discard all of its pending rows together.
+local function removeJobs(peer: any)
+	if not peerBacklog[peer] then return end
+	local write = head
+	for i = head, tail do
+		local job = jobs[i]
+		if job.player == peer then
+			dispatchBytes -= job.charge
+			local left = job.messages or 1
+			stats.DisconnectedDrops += left
+			waiting -= left
+		else
+			jobs[write] = job
+			write += 1
+		end
+	end
+	for i = write, tail do jobs[i] = nil end
+	tail = write - 1
+	if head > tail then head, tail = 1, 0 end
+	peerBacklog[peer] = nil
+end
+local function pump(inlineCount: number?)
 	if pumping or destroyed or head > tail then return end
 	pumping = true
 	local deadline = os.clock() + config.DispatchSliceSeconds
+	local maximum = math.min(config.DispatchMaxPerSlice, inlineCount or config.DispatchMaxPerSlice)
 	local ok, err = pcall(function()
 		local count = 0
-		while not destroyed and head <= tail and count < config.DispatchMaxPerSlice do
+		while not destroyed and head <= tail and count < maximum do
 			local job = jobs[head]
-			jobs[head] = nil; head += 1; count += 1
+			local cost = if job.batchNode then job.messages else 1
+			local final = true
+			if job.index then
+				job[1] = job.values[job.index]
+				job.index += 1
+				job.messages -= 1
+				final = job.messages == 0
+			end
+			if final then jobs[head] = nil; head += 1 end
+			count += cost
+			waiting -= cost
 			local key = peerKey(job.player)
-			local n = (peerBacklog[key] or 1) - 1
+			local n = (peerBacklog[key] or cost) - cost
 			peerBacklog[key] = if n > 0 then n else nil
 			-- FIFO: the last job owns the full packet charge. Release even on callback errors.
 			local start = if job.arrived then os.clock() else nil
@@ -968,7 +1088,8 @@ local function pump()
 				stats.DispatchWaitSeconds += start - job.arrived
 				stats.DispatchTimed += 1
 			end
-			if not destroyed then dispatchBytes -= job.charge end
+			if not destroyed and final then dispatchBytes -= job.charge end
+			if inlineCount then stats.InlineDispatches += 1 end
 			if not dispatched then stats.CallbackErrors += 1; warn("[NetStreamV6] Dispatch job error:", dispatchError) end
 			if os.clock() >= deadline then break end
 		end
@@ -1010,7 +1131,7 @@ local function admit(peer: any, data: buffer, lossy: boolean, key: any, rate: an
 	if not route or (width and (route.internal or not route.schema.scalar or route.schema.scalar.width ~= width)) or route.outboundOnly or route.Unreliable ~= lossy or route.schema.hash ~= hash then stats.MalformedPackets += 1; return end
 	rate.messages += count
 	if rate.messages > config.MaxMessagesPerSecond then stats.RateLimitedPackets += 1; return end
-	if tail - head + 1 + count > config.MaxDispatchBacklog or (peerBacklog[key] or 0) + count > config.MaxPeerBacklog then stats.DispatchDrops += count; return end
+	if waiting + count > config.MaxDispatchBacklog or (peerBacklog[key] or 0) + count > config.MaxPeerBacklog then stats.DispatchDrops += count; return end
 	if not tokenAllowed(route, peer, count) then stats.RateLimitedPackets += 1; return end
 	-- Default-deny before materializing untrusted argument rows. Policy predicates still run at dispatch.
 	if IS_SERVER and config.RequireServerPolicies and not route.policy then stats.PolicyRejected += count; stats.UnprotectedDrops += count; return end
@@ -1020,29 +1141,41 @@ local function admit(peer: any, data: buffer, lossy: boolean, key: any, rate: an
 	-- Header, route, schema and counts have already passed admission.
 	local single: any = nil
 	local rows: any = nil
+	local values: any = nil
 	if width then
 		single = {n = 1, buffer.readbits(data, offset*8, width)}
 	elseif count == 1 and route.schema.scalar then
-		width = route.schema.scalar.width
+		local bits = route.schema.scalar.width
 		offset = Binary.HeaderBytes * 8
-		local pad = size * 8 - offset - width
-		if pad < 0 or pad >= 8 or (pad > 0 and buffer.readbits(data, offset + width, pad) ~= 0) then
+		local pad = size * 8 - offset - bits
+		if pad < 0 or pad >= 8 or (pad > 0 and buffer.readbits(data, offset + bits, pad) ~= 0) then
 			stats.MalformedPackets += 1
 			return
 		end
-		single = {n = 1, buffer.readbits(data, offset, width)}
+		single = {n = 1, buffer.readbits(data, offset, bits)}
 	else
 		local start = if config.Profile then os.clock() else nil
-		local valid, decoded = pcall(Binary.Decode, route.schema, id, data, config.GroupedPacking)
+		local flat = count > 1 and route.flat and not route.internal
+		local valid, decoded
+		if flat then valid, decoded = pcall(Binary.DecodeValues, route.schema, id, data)
+		else valid, decoded = pcall(Binary.Decode, route.schema, id, data, config.GroupedPacking) end
 		if start then stats.DecodeSeconds += os.clock() - start end
 		if not valid then stats.MalformedPackets += 1; return end
-		rows = decoded
+		if flat then values = decoded; stats.FlatPackets += 1 else rows = decoded end
 	end
 	-- The entire packet has been decoded before any callbacks are queued.
-	if not width then stats.ReceivedBatches += 1 end
+	if not width or offset == 4 then stats.ReceivedBatches += 1 end
+	if width and offset == 4 then stats.CompactReceived += 1 end
 	stats.ReceivedBytes += size; stats.ReceivedMessages += count
 	if not route.first and not stateHandlers[route] then return end
 	dispatchBytes += charge
+	if route.first and route.first.batch then
+		local array = values or {if single then single[1] else rows[1][1]}
+		single = {values=table.freeze(array), messages=count, batchNode=route.first}
+	elseif values then
+		-- Only one row is visible to the dispatcher. Callbacks get scalar arguments.
+		single = {values=values, messages=count, index=1, n=1}
+	end
 	if route.Inline then
 		-- One packet consumes a dispatch slice. Never jump the FIFO or reenter a handler.
 		-- Preserve one deferred slice for a burst behind the first replies.
@@ -1062,29 +1195,33 @@ local function admit(peer: any, data: buffer, lossy: boolean, key: any, rate: an
 		stats.InlineFallbacks += 1
 	end
 	local arrived = if config.Profile then os.clock() else nil
-	for i = 1, count do
+	local jobsNeeded = if single then 1 else count
+	for i = 1, jobsNeeded do
 		tail += 1
 		-- Decoded rows are private. Only their positional values reach callbacks.
 		local job = single or rows[i]
 		job.route, job.player, job.arrived = route, peer, arrived
-		job.charge = if i == count then charge else 0
+		job.charge = if i == jobsNeeded then charge else 0
 		jobs[tail] = job
 	end
 	peerBacklog[key] = (peerBacklog[key] or 0) + count
-	stats.DispatchPeak = math.max(stats.DispatchPeak, tail - head + 1)
+	waiting += count
+	stats.DispatchPeak = math.max(stats.DispatchPeak, waiting)
 	schedule()
 end
 
 -- Verify all boundaries and padding before dispatching the first entry.
-local function validBundle(data: buffer, size: number, count: number): boolean
+local function validBundle(data: buffer, size: number, count: number, prefix: number): boolean
 	if count < 2 or count > MAX_ROUTES then return false end
 	local pos = 2
 	for _ = 1, count do
-		if pos + 7 >= size then return false end
-		local width = buffer.readu8(data, pos+6)
-		if width < 1 or width > 32 then return false end
+		if pos + prefix >= size then return false end
+		local width = buffer.readu8(data, pos+prefix-1)
+		local route = routes[buffer.readu16(data, pos)]
+		if not route or route.internal or route.outboundOnly or route.Unreliable or not route.schema.scalar
+			or width ~= route.schema.scalar.width or (prefix == 7 and buffer.readu32(data, pos+2) ~= route.schema.hash) then return false end
 		local bytes = math.ceil(width/8)
-		pos += 7 + bytes
+		pos += prefix + bytes
 		if pos > size then return false end
 		local pad = bytes*8 - width
 		if pad > 0 and buffer.readbits(data, pos*8-pad, pad) ~= 0 then return false end
@@ -1101,20 +1238,65 @@ local function receive(peer: any, data: any, lossy: boolean)
 	rate.packets += 1; rate.bytes += size
 	if rate.packets > config.MaxPacketsPerSecond or rate.bytes > config.MaxBytesPerSecond then stats.RateLimitedPackets += 1; return end
 	local limit = if lossy then math.min(config.MaxPacketBytes, 900) else config.MaxPacketBytes
+	if config.CompactUInt and size >= 5 and size <= 8 and buffer.readu8(data, 0) == UINT_ONE then
+		local id, width = buffer.readu16(data,1), buffer.readu8(data,3)
+		local route = routes[id]
+		local pad = 8*(size-4) - width
+		if not route or not route.compact or width ~= route.flat.width or pad < 0 or pad >= 8
+			or (pad > 0 and buffer.readbits(data,32+width,pad) ~= 0) then stats.MalformedPackets += 1; return end
+		admit(peer,data,lossy,key,rate,size,id,route.schema.hash,1,width,4)
+		return
+	end
 	if size < Binary.HeaderBytes or size > limit then stats.MalformedPackets += 1; return end
-	if not IS_SERVER and not lossy and buffer.readu8(data, 0) == BUNDLE then
-		local count = buffer.readu8(data, 1)
-		if not validBundle(data, size, count) then stats.MalformedPackets += 1; return end
+	local tag = buffer.readu8(data,0)
+	if not IS_SERVER and not lossy and (tag == BUNDLE or (tag == UINT_BUNDLE and config.CompactBundles)) then
+		local count = buffer.readu8(data,1)
+		local prefix = if tag == BUNDLE then 7 else 3
+		if not validBundle(data,size,count,prefix) then stats.MalformedPackets += 1; return end
+		-- Reserve a complete bundle before any callback, including reentrant inline listeners.
+		rate.messages += count
+		if rate.messages > config.MaxMessagesPerSecond then stats.RateLimitedPackets += 1; return end
+		if waiting + count > config.MaxDispatchBacklog or (peerBacklog[key] or 0)+count > config.MaxPeerBacklog then
+			stats.DispatchDrops += count
+			return
+		end
+		if dispatchBytes+size+count*152 > config.MaxDispatchBytes then
+			stats.DispatchDrops += count
+			stats.DispatchByteDrops += count
+			return
+		end
 		stats.BundlesReceived += 1
+		if prefix == 3 then stats.CompactBundlesReceived += 1 end
 		stats.ReceivedBatches += 1
-		stats.ReceivedBytes += 2
-		local pos = 2
-		for _ = 1, count do
-			if destroyed or not running then return end
-			local width = buffer.readu8(data, pos+6)
-			local bytes = 7 + math.ceil(width/8)
-			admit(peer, data, false, key, rate, bytes, buffer.readu16(data, pos), buffer.readu32(data, pos+2), 1, width, pos+7)
+		stats.ReceivedBytes += size
+		stats.ReceivedMessages += count
+		local arrived = if config.Profile then os.clock() else nil
+		local pos, queued, inline = 2, 0, 0
+		local canInline = head > tail and not pumping and slices < math.max(1,config.DispatchSlicesPerHeartbeat-1)
+		for _=1,count do
+			local route = routes[buffer.readu16(data,pos)]
+			local width = route.schema.scalar.width
+			local bytes = prefix+math.ceil(width/8)
+			if route.first then
+				local value = buffer.readbits(data,(pos+prefix)*8,width)
+				local job: any = if route.first.batch then {batchNode=route.first, values=table.freeze({value}), messages=1} else {n=1,value}
+				local charge = bytes+152+(if queued==0 then 2 else 0)
+				job.route,job.arrived,job.charge = route,arrived,charge
+				dispatchBytes += charge
+				tail += 1
+				jobs[tail] = job
+				if route.Inline and canInline and inline==queued and inline < config.DispatchMaxPerSlice then inline += 1
+				elseif route.Inline then stats.InlineFallbacks += 1 end
+				queued += 1
+			end
 			pos += bytes
+		end
+		if queued > 0 then
+			peerBacklog[key] = (peerBacklog[key] or 0)+queued
+			waiting += queued
+			stats.DispatchPeak = math.max(stats.DispatchPeak,waiting)
+			if inline > 0 then slices += 1; pump(inline) end
+			schedule()
 		end
 		return
 	end
@@ -1173,7 +1355,7 @@ local function startTransport()
 		connections[#connections + 1] = Players.PlayerRemoving:Connect(function(player)
 			for _, hook in stateHooks do hook("remove", player) end
 			sweep("disconnected", player)
-			discardBucket(player); windows[player] = nil; ingress[player] = nil; peerBacklog[player] = nil
+			discardBucket(player); windows[player] = nil; ingress[player] = nil; removeJobs(player)
 			for _, route in routes do route.tokens[player] = nil end
 		end)
 	else
@@ -1260,7 +1442,7 @@ function NetStream.Event(name: string, options: EventOptions): any
 		Name = name, Id = id, schema = schema,
 		Unreliable = options.Unreliable == true, Immediate = options.Immediate == true,
 		rate = rate, burst = burst, credit = burst, updated = os.clock(),
-		batchLimit = if IS_SERVER then Binary.MaxCount else burst or Binary.MaxCount,
+		batchLimit = math.min(config.MaxPeerBacklog, config.MaxMessagesPerSecond, if IS_SERVER then Binary.MaxCount else burst or Binary.MaxCount),
 		tokens = setmetatable({}, {__mode = "k"}),
 		first = nil, last = nil, listenerEpoch = 0,
 	}, Route)
@@ -1271,6 +1453,7 @@ function NetStream.Event(name: string, options: EventOptions): any
 		route.flat = f
 		route.unit = Binary.HeaderBytes + math.ceil(f.width/8)
 	end
+	route.compact = config.CompactUInt and route.flat ~= nil and schema.scalar ~= nil
 	route.Inline = options.Inline == true
 	route.From = from
 	route.inboundOnly = from == (if IS_SERVER then "Client" else "Server")
@@ -1291,7 +1474,10 @@ end
 
 -- Remote calls
 local function withId(spec: any): {any}
-	local fields = table.clone(Binary.Compile(spec).fields)
+	local shape = Binary.Compile(spec)
+	local minBytes = Binary.HeaderBytes + (if config.WideRPC then 8 else 4) + math.ceil(shape.minBits/8)
+	assert(minBytes <= math.min(config.MaxPacketBytes, config.MaxQueuedBytes, config.MaxGlobalQueuedBytes), "RPC tuple cannot fit")
+	local fields = table.clone(shape.fields)
 	assert(#fields <= 63, "RPC allows 63 payload fields")
 	table.insert(fields, 1, if config.WideRPC then Binary.Types.F64 else Binary.Types.U32)
 	return fields
@@ -1317,8 +1503,11 @@ function NetStream.RPC(name: string, options: any): any
 	local failure = NetStream.Event(name..":error", {Id=base+2, Schema=if config.WideRPC then Binary.Types.F64 else Binary.Types.U32})
 	request.isRequest = true
 	request.internal = true
+	request.compact = false
 	result.internal = true
+	result.compact = false
 	failure.internal = true
+	failure.compact = false
 	local rpc: any = {}
 	local function matches(peer: any, id: number): boolean
 		local entry = pending[id]
@@ -1427,8 +1616,11 @@ function NetStream.State(name: string, options: any): any
 	local delta = NetStream.Event(name..":delta", {Id=id+1, Schema=patchSpec})
 	local ack = NetStream.Event(name..":ack", {Id=id+2, Schema=Binary.Types.U32, MaxPerSecond=60, Burst=60})
 	full.internal = true
+	full.compact = false
 	delta.internal = true
+	delta.compact = false
 	ack.internal = true
+	ack.compact = false
 	full.outboundOnly = IS_SERVER
 	delta.outboundOnly = IS_SERVER
 	ack.outboundOnly = not IS_SERVER
@@ -1453,8 +1645,7 @@ function NetStream.State(name: string, options: any): any
 			for i = 1, n do
 				local value = args[i+1]
 				if value ~= r.base[i+1] then
-					bits += shape.fields[i].width
-					if type(value) == "string" then bits += #value * 8 end
+					bits += Binary.FieldBits(shape.fields[i],value)
 					if bits > threshold then break end
 					if not patch then patch = table.create(n+2) end
 					patch[i+2] = value
@@ -1612,10 +1803,13 @@ function NetStream.SecureUI(name: string, options: any): any
 	assert(integer(id) and id >= 1 and id <= 65532 and integer(count) and count >= 1 and count <= 65535, "Invalid UI IDs")
 	assert(integer(rate) and rate >= 1 and rate <= 240, "Invalid UI rate")
 	NetStream.Start()
-	assert(not names[name..":action"] and not routes[id+3] and config.MaxPacketBytes >= 18, "Invalid UI action route or packet limit")
+	local commandType = Binary.Types.Range(1,count)
+	local required = Binary.HeaderBytes + 8 + math.ceil(commandType.width/8)
+	assert(not names[name..":action"] and not routes[id+3] and required <= math.min(config.MaxPacketBytes, config.MaxQueuedBytes, config.MaxGlobalQueuedBytes), "Invalid UI action route or packet limit")
 	local view = NetStream.State(name, {Id=id, Schema=options.Schema})
-	local action = NetStream.Event(name..":action", {Id=id+3, Schema={Binary.Types.U32,Binary.Types.U32,Binary.Types.Range(1,count)}, From="Client", MaxPerSecond=rate})
+	local action = NetStream.Event(name..":action", {Id=id+3, Schema={Binary.Types.U32,Binary.Types.U32,commandType}, From="Client", MaxPerSecond=rate})
 	action.internal = true
+	action.compact = false
 	local api: any = {Get=view.Get, OnChanged=view.OnChanged, Resync=view.Resync, Set=view.Set}
 	local serial = 0
 	local bound = false
@@ -1678,7 +1872,7 @@ function NetStream.GetQueueStats(player: Player?): any
 	return result
 end
 function NetStream.GetStats(): any
-	local result: any = table.clone(stats); result.DispatchBacklog = tail - head + 1; result.QueuedMessages = queuedMessages; result.QueuedBytes = queuedBytes; result.DispatchEstimatedBytes = dispatchBytes
+	local result: any = table.clone(stats); result.DispatchBacklog = waiting; result.DispatchJobs = tail - head + 1; result.QueuedMessages = queuedMessages; result.QueuedBytes = queuedBytes; result.DispatchEstimatedBytes = dispatchBytes
 	result.ActivePeers = active
 	result.WindowPackets = packets
 	result.WindowBytes = bytesUsed
@@ -1686,6 +1880,12 @@ function NetStream.GetStats(): any
 	result.EncodedBytesPerMessage = stats.SentBytes / math.max(1, stats.SentMessages)
 	if config.Profile then result.HeapKiB = gcinfo() end
 	return result
+end
+function NetStream.ClearCache()
+	Binary.ClearCache()
+	table.clear(cache)
+	table.clear(cacheSlots)
+	cacheCursor = 0
 end
 function NetStream.GetConfig(): any return table.clone(config) end
 function NetStream.GetVersion(): string return VERSION end
@@ -1700,6 +1900,7 @@ function NetStream.CreateCodec(spec: any, id: number?): any
 		return Binary.Encode(schema, routeId, {Binary.Prepare(schema, ...)}, 1, 1, config.GroupedPacking)
 	end
 	function codec.Decode(data: buffer)
+		if schema.scalar then return Binary.DecodeScalar(schema,routeId,data) end
 		local rows = Binary.Decode(schema, routeId, data, config.GroupedPacking)
 		assert(#rows == 1, "Expected single encoded tuple")
 		return table.unpack(rows[1], 1, rows[1].n)
@@ -1709,6 +1910,18 @@ function NetStream.CreateCodec(spec: any, id: number?): any
 		if not ok then return false, tostring(rows) end
 		if #rows ~= 1 then return false, "Expected single encoded tuple" end
 		return true, rows[1]
+	end
+	local field = schema.fields[1]
+	if schema.count == 1 and not field.optional and (field.kind=="uint" or field.kind=="vector" or field.kind=="bool") then
+		function codec.EncodeBatch(values: {any}): buffer
+			return Binary.EncodeCheckedValues(schema,routeId,values,#values)
+		end
+		function codec.DecodeBatch(data: buffer): {any}
+			return Binary.DecodeValues(schema,routeId,data)
+		end
+		function codec.TryDecodeBatch(data: buffer): (boolean, any)
+			return pcall(Binary.DecodeValues,schema,routeId,data)
+		end
 	end
 	return table.freeze(codec)
 end
@@ -1727,7 +1940,7 @@ function NetStream.Destroy()
 	head = 1; tail = 0
 	cursor = nil
 	active, packets, bytesUsed = 0, 0, 0
-	queuedMessages = 0; queuedBytes = 0; dispatchBytes = 0
+	queuedMessages = 0; queuedBytes = 0; dispatchBytes = 0; waiting = 0
 	if ownedFolder then ownedFolder:Destroy(); ownedFolder = nil end
 	reliable = nil; unreliable = nil
 end
