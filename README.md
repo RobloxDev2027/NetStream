@@ -1,4 +1,4 @@
-# NetStream v6
+# NetStream v6.2
 
 **Typed, performance-oriented networking for Roblox.**
 
@@ -29,6 +29,7 @@ NetStream v6 is a binary networking library built around explicit schemas, compa
 
 - [Features](#features)
 - [Installation](#installation)
+- [Minimal example](#minimal-example)
 - [Quick start](#quick-start)
 - [Schema types](#schema-types)
 - [Events and routing](#events-and-routing)
@@ -82,12 +83,51 @@ Do not create the transport RemoteEvents manually. NetStream initializes its tra
 Clone the repository and use the included `default.project.json`. The project maps `src/NetStream` into `ReplicatedStorage.NetStream`.
 
 ```sh
-git clone --branch netstream-6.2-beta.1 https://github.com/RobloxDev2027/NetStream.git
+git clone https://github.com/RobloxDev2027/NetStream.git
 cd NetStream
 rojo serve
 ```
 
 Connect the Rojo Studio plugin to the running server. For an existing Rojo project, merge the NetStream mapping into your project's ReplicatedStorage configuration rather than replacing your project.
+
+## Minimal example
+
+For a first test, create a ModuleScript named `Network` in ReplicatedStorage:
+
+```lua
+--!strict
+local NetStream = require(game.ReplicatedStorage.NetStream)
+local T = NetStream.Types
+
+return NetStream.Event("Score", {
+    Id = 1,
+    From = "Server",
+    Schema = {T.U32}
+})
+```
+
+In a LocalScript, register the listener:
+
+```lua
+--!strict
+local Score = require(game.ReplicatedStorage.Network)
+
+Score:Connect(function(value: number)
+    print("Score:", value)
+end)
+```
+
+In a server Script, register the same route and send after the client has registered its listener:
+
+```lua
+--!strict
+local Score = require(game.ReplicatedStorage.Network)
+
+local Accepted = Score:FireAll(100)
+print("Recipients accepted:", Accepted)
+```
+
+Run the server send from your game's client-ready handler or a server-side test action after the client is ready. The returned count is local acceptance, not delivery confirmation. This example is independent of the shop example below; assign unique route IDs if combining them.
 
 ## Quick start
 
@@ -149,9 +189,10 @@ NetStream.SetServerPolicy(Network.Buy, {
 Network.Buy:Connect(function(player: Player, itemId: number)
     local Price = Prices[itemId]
     local Balance = Balances[player] or 100
-    local Success = Price ~= nil and Balance >= Price
+    local Success = false
 
-    if Success then
+    if Price ~= nil and Balance >= Price then
+        Success = true
         Balance -= Price
         Balances[player] = Balance
         -- Grant the item using your server-owned inventory here.
@@ -314,12 +355,12 @@ For a client that processes many samples together, register the following listen
 ```lua
 local subscription = Samples:ConnectBatch(function(values)
     for _, sample in values do
-        consume(sample)
+        print(sample)
     end
 end)
 ```
 
-Use a synchronous function for `consume`. The array is frozen and can contain a single value. Packet boundaries can split or combine application sends. A batch subscription is exclusive and supports incoming client routes with a single required UInt, Bool or Vector3 field. Internal routes and LatestOnly are excluded. Disconnect the subscription before switching modes. Drain traffic before switching because pending messages are not transferred to a replacement subscription. Server handlers still receive one value at a time and validate each sample separately.
+Keep the batch callback synchronous and non-yielding. The array is frozen and can contain a single value. Packet boundaries can split or combine application sends. A batch subscription is exclusive and supports incoming client routes with a single required UInt, Bool or Vector3 field. Internal routes and LatestOnly are excluded. Disconnect the subscription before switching modes. Drain traffic before switching because pending messages are not transferred to a replacement subscription. Server handlers still receive one value at a time and validate each sample separately.
 
 DispatchBacklog counts pending messages, while DispatchJobs counts physical queue entries. FlatPackets counts homogeneous multi-value decodes. BatchCallbacks counts packet callback invocations. A packet callback processes its whole array in one call and charges the slice for all of its messages. Large batches can exceed the remaining slice allowance in that call. Use ordinary listeners for per-value time slicing.
 
@@ -386,7 +427,7 @@ Server binding (authorization is required):
 local Prices = {[1] = 25, [2] = 50}
 
 GetPrice:Bind(function(player: Player, itemId: number): number
-    return Prices[itemId]
+    return assert(Prices[itemId], "Unknown item")
 end, function(player: Player, itemId: number): boolean
     return Prices[itemId] ~= nil
 end)
@@ -615,6 +656,19 @@ Other controls: `Start()`, `IsStarted()`, `Flush()`, `FlushTarget(player)` (serv
 For a codec with one required UInt, Bool or Vector3 field, `EncodeBatch(values)` accepts 1–255 dense values and creates a standard packet. `DecodeBatch(data)` returns a flat array. `TryDecodeBatch(data)` returns a success flag followed by the array or error. These standalone methods use the regular packet header with the codec route and schema. They do not handle compact transport frames.
 
 ## Performance
+
+### v6.2 benchmark highlights
+
+| Workload | v6.1 | v6.2 | Change |
+| --- | ---: | ---: | ---: |
+| U16 public decoding | 244 ns | 71 ns | 70.8% less time |
+| 128-message dispatch | 96.66 µs | 74.83 µs | 22.6% less time |
+| Broadcast throughput | 715K/s | 789K/s | 10.3% higher |
+| Eight-route U16 bundle | 74 B | 42 B | 43.2% smaller |
+| CFrame payload | 48 B | 18 B | 62.5% smaller |
+
+Timings are standalone native Luau measurements, not live Roblox transport benchmarks. Compact bundles and PackedCFrame are opt-in; PackedCFrame is lossy. Interpreted broadcast p99 regressed by 6.8%. See the verification report for methodology and limitations.
+
 
 The [benchmark report](VERIFICATION.md) compares the beta to v6.1.0-beta.1 under the standalone Luau CLI. Studio RTT and transport bandwidth remain unmeasured.
 
