@@ -1,0 +1,24 @@
+codec checks	1611720
+edge cases passed
+PASS	singleton receive counters
+PASS	direct scalar retry
+PASS	direct batch retry
+PASS	invalid second route in bundle
+PASS	discarded player work
+PASS	unusable RPC response
+PASS	unusable UI action
+PASS	release disconnected callbacks
+PASS	dispatch list mutation
+state, retry, disconnect and UI recovery passed
+network simulation passed	209.50000000003337	122196
+compact 1..32 OK	259	258
+instrumented sender boundaries	standard
+network simulation passed	209.50000000003337	122196
+compact 1..32 OK	259	258
+instrumented sender boundaries	wide
+quantized vector round trips	1000000
+invalid packet rejections	1000000
+randomized boundary tuples	1000000
+simulated server queue deliveries	1000000
+RPC requests and state writes	500000	500000
+mixed listener lifecycle deliveries	1000000

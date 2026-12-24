@@ -2,16 +2,23 @@
 
 **Typed, performance-oriented networking for Roblox.**
 
-![Version](https://img.shields.io/badge/version-6.0.0--beta.1-blue)
+![Version](https://img.shields.io/badge/version-6.1.0--beta.1-blue)
 ![Language](https://img.shields.io/badge/language-Luau-00A2FF)
 ![Platform](https://img.shields.io/badge/platform-Roblox-lightgrey)
 ![Status](https://img.shields.io/badge/status-beta-orange)
 
 NetStream v6 is a binary networking library built around explicit schemas, compact packet encoding, per-peer queues, and server-authoritative communication. It provides reliable and unreliable events, request/response calls, state replication, and server-controlled UI actions through one API.
 
-**6.0.0-beta.1** is available for Studio testing. Install matching copies on both sides. See the [migration guide](MIGRATION.md), [changes](CHANGELOG.md), [test instructions](tests/README.md) and [verification report](VERIFICATION.md) before deployment.
+**6.1.0-beta.1** is available for Studio testing. Install matching copies on both sides. See the [migration guide](MIGRATION.md), [changes](CHANGELOG.md), [test instructions](tests/README.md) and [verification report](VERIFICATION.md) before deployment.
 
-## What changes in v6
+## What changes in v6.1
+
+- Failed submissions preserve client rate credits. Registered RPC and UI routes must have enough room for the smallest legal message.
+- Bundle validation checks every route before dispatch. Disconnecting releases pending work and disconnected callback references.
+- Single unsigned packets now count toward ReceivedBatches. Eligible events can use an opt-in four-byte header.
+- T.QuantizedVector3 provides explicit fixed-point compression. The original Vector3 codec remains unchanged.
+
+## Core v6 behavior
 
 - Busy servers divide the heartbeat byte budget across active peers under pressure. A hard per-peer ceiling also applies to direct sends and manual flushes.
 - Queued reliable events survive a failed send attempt. Monitor retry counters and handle backpressure when a destination stays blocked.
@@ -57,7 +64,7 @@ NetStream v6 is a binary networking library built around explicit schemas, compa
 
 ### Roblox Studio
 
-1. Locate [NetStreamV6-v6.0.0.rbxmx](NetStreamV6-v6.0.0.rbxmx) in this beta package.
+1. Locate [NetStream-v6.1.0-beta.1.rbxmx](NetStream-v6.1.0-beta.1.rbxmx) in this beta package.
 2. In Studio, import the model using **Insert from File**.
 3. Move the root ModuleScript into `ReplicatedStorage` and rename it to `NetStream`.
 4. Keep the `Binary` child ModuleScript inside it.
@@ -75,7 +82,7 @@ Do not create the transport RemoteEvents manually. NetStream initializes its tra
 Clone the repository and use the included `default.project.json`. The project maps `src/NetStream` into `ReplicatedStorage.NetStream`.
 
 ```sh
-git clone https://github.com/RobloxDev2027/NetStream.git
+git clone --branch netstream-6.1-beta.1 https://github.com/RobloxDev2027/NetStream.git
 cd NetStream
 rojo serve
 ```
@@ -197,6 +204,7 @@ Access schema descriptors through `NetStream.Types`.
 | `T.F32` | 32-bit floating-point value. |
 | `T.F64` | 64-bit floating-point value. |
 | `T.Vector3` | Three 32-bit floating-point components. |
+| `T.QuantizedVector3(bits, fractionalBits)` | Three signed fixed-point components. Choose 2–24 bits per axis and 0–24 fractional bits. |
 | `T.String` | 16-bit byte length followed by string bytes. |
 | `T.Buffer` | 16-bit byte length followed by buffer bytes. |
 | `T.Optional(type)` | Presence bit followed by the value if present. |
@@ -209,6 +217,12 @@ local Schema = {T.U32, T.Range(1, 10), T.Bool, T.Optional(T.String)}
 ```
 
 Declare the same schema in the same order on both peers. Use `Range` when the legal value domain is smaller than a conventional integer width.
+
+### Choosing a position precision
+
+For example, `T.QuantizedVector3(16, 5)` uses six payload bytes. Each axis covers −1024 through 1023.96875 in steps of 1/32. The maximum rounding error is 1/64 per axis, relative to the input Vector3. Values outside that interval raise an error. Use `T.Vector3` when you need the full range or precision.
+
+For b bits and f fractional bits, let step = 2^(-f) and span = 2^(b-1-f). The range is [−span, span−step]. Rounding is to the nearest grid point with ties away from zero. State compares the original values before encoding. Two distinct inputs can therefore produce a revision with the same decoded position. The bulk array methods support the original Vector3 type only.
 
 ## Events and routing
 
@@ -463,6 +477,18 @@ end)
 
 Call Increment from a button handler. Submit returns local acceptance, not confirmation. The authoritative view update is the result. Revalidate action-specific gameplay rules on the server. SecureUI reserves four consecutive IDs.
 
+## Compact unsigned events
+
+Enable this on **both** peers before creating routes, with the same version on each side.
+
+```lua
+NetStream.Configure({CompactUInt = true})
+```
+
+A singleton ordinary event with one required UInt field can use a four-byte header. The 0xA7 tag specifies a single unsigned value. The next two bytes carry the little-endian route ID and the last byte carries the exact bit width. Receivers check direction, transport, width, length, zero padding and the registered route. Other formats retain their existing headers. Internal routes, LatestOnly, standalone codecs, bundles and multi-value batches keep standard framing. Keep room for a full standard packet in queue and packet limits. Size estimates for queued data are conservative. An older client rejects a compact frame. Roll out both copies together.
+
+`NetStream.ClearCache()` invalidates the bounded descriptor and frozen-array caches. It leaves registered routes and accepted queue snapshots intact. CompactSent counts submitted compact packets. CompactReceived counts admitted compact packets.
+
 ## Configuration
 
 Defaults are designed around bounded queues and dispatch work. Configure both peers before registering routes, keeping packing options consistent. Change limits only after measuring your workload.
@@ -482,6 +508,7 @@ NetStream.Configure({
 
 | Option | Default |
 | --- | ---: |
+| CompactUInt | false |
 | GroupedPacking | true |
 | CrossRouteBatching | true |
 | DeferredDispatch | true |
@@ -549,13 +576,14 @@ Other controls: `Start()`, `IsStarted()`, `Flush()`, `FlushTarget(player)` (serv
 
 ## Performance
 
-The [benchmark report](VERIFICATION.md) compares the beta to v5.6.2-preview.1 under the standalone Luau CLI. Studio RTT and transport bandwidth remain unmeasured.
+The [benchmark report](VERIFICATION.md) compares the beta to v6.0.0-beta.1 under the standalone Luau CLI. Studio RTT and transport bandwidth remain unmeasured.
 
 The protocol's standard single-route header is 8 bytes. Same-route U16 batching amortizes that header. Illustrative sizes for a single packet, excluding Roblox transport overhead:
 
 | U16 messages | Raw payload | Encoded packet | Payload efficiency |
 | ---: | ---: | ---: | ---: |
-| 1 | 2 B | 10 B | 20.00% |
+| 1 standard | 2 B | 10 B | 20.00% |
+| 1 compact | 2 B | 6 B | 33.33% |
 | 10 | 20 B | 28 B | 71.43% |
 | 50 | 100 B | 108 B | 92.59% |
 | 100 | 200 B | 208 B | 96.15% |
@@ -598,7 +626,7 @@ NetStream/
 │   └── NetStream/
 │       ├── init.lua
 │       └── Binary.lua
-├── NetStreamV6-v6.0.0.rbxmx
+├── NetStream-v6.1.0-beta.1.rbxmx
 ├── default.project.json
 ├── tests/
 ├── MIGRATION.md

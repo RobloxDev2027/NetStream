@@ -33,6 +33,12 @@ function Types.Range(lo: number, hi: number): any
 	while 2 ^ width - 1 < hi - lo do width += 1 end
 	return field("range", width, lo, hi)
 end
+-- Round each component onto a signed power-of-two grid. All grid points fit in F32.
+function Types.QuantizedVector3(bits: number, fractionalBits: number): any
+	assert(integer(bits) and bits >= 2 and bits <= 24, "Vector width must be 2..24")
+	assert(integer(fractionalBits) and fractionalBits >= 0 and fractionalBits <= 24, "Invalid fractional precision")
+	return field("qvector", 3*bits, bits, fractionalBits)
+end
 Types.Vector3 = field("vector", 96)
 Types.Bool = field("bool", 1)
 Types.F32 = field("f32", 32)
@@ -57,6 +63,7 @@ local function canonical(f: any): any
 	if f.kind == "uint" then base = Types.UInt(f.width)
 	elseif f.kind == "int" then base = Types.Int(f.width)
 	elseif f.kind == "range" then base = Types.Range(f.lo, f.hi)
+	elseif f.kind == "qvector" then base = Types.QuantizedVector3(f.lo, f.hi)
 	elseif f.kind == "vector" then base = Types.Vector3
 	elseif f.kind == "bool" then base = Types.Bool
 	elseif f.kind == "f32" then base = Types.F32
@@ -72,7 +79,7 @@ local function numericPlan(fields: {any}, stride: number?): any
 	local ops = table.create(#fields)
 	local offset = 0
 	for i, f in fields do
-		if f.kind == "vector" then return nil end
+		if f.kind == "vector" or f.kind == "qvector" then return nil end
 		local float = f.kind == "f32" or f.kind == "f64"
 		if float and (stride % 8 ~= 0 or offset % 8 ~= 0) then return nil end
 		local width = f.width
@@ -89,13 +96,29 @@ local function numericPlan(fields: {any}, stride: number?): any
 	end
 	return table.freeze(ops)
 end
+-- Only one immutable field per key. Multi-field schemas can contain mutable tables.
+local descriptorCache: {[any]: any} = setmetatable({}, {__mode="k"})
+local descriptorSlots: {any} = setmetatable({}, {__mode="v"}) :: any
+local descriptorCursor = 0
+function Binary.ClearCache()
+	table.clear(descriptorCache)
+	table.clear(descriptorSlots)
+	descriptorCursor = 0
+end
 function Binary.Compile(spec: any): any
 	assert(type(spec) == "table", "Schema required")
 	assert(getmetatable(spec) == nil, "Schema must be a plain table")
-	if rawget(spec, "kind") ~= nil then spec = {spec} end
+	local key = nil :: any
+	if rawget(spec, "kind") ~= nil then
+		if table.isfrozen(spec) then
+			key = spec
+			if descriptorCache[key] then return descriptorCache[key] end
+		end
+		spec = {spec}
+	end
 	local count = #spec
 	assert(count <= 64, "Schema limit: 64 fields")
-	for key in next, spec do assert(integer(key) and key >= 1 and key <= count, "Schema must be dense") end
+	for index in next, spec do assert(integer(index) and index >= 1 and index <= count, "Schema must be dense") end
 	local fields: {any} = table.create(count)
 	local parts = table.create(count)
 	local minBits = 0
@@ -118,7 +141,15 @@ function Binary.Compile(spec: any): any
 	local vectorOnly = count == 1 and fields[1].kind == "vector" and not fields[1].optional
 	-- false selects the aligned Vector3 path. nil selects the generic codec.
 	local plan = if vectorOnly then false elseif scalar then nil else numericPlan(fields, fixedBits)
-	return table.freeze({plan = plan, fields = table.freeze(fields), count = count, signature = signature, hash = hash, minBits = minBits, fixedBits = fixedBits, needsScratch = needsScratch, scalar = scalar, group = group})
+	local schema = table.freeze({plan = plan, fields = table.freeze(fields), count = count, signature = signature, hash = hash, minBits = minBits, fixedBits = fixedBits, needsScratch = needsScratch, scalar = scalar, group = group})
+	if key then
+		descriptorCursor = descriptorCursor % 64 + 1
+		local previous = descriptorSlots[descriptorCursor]
+		if previous then descriptorCache[previous] = nil end
+		descriptorSlots[descriptorCursor] = key
+		descriptorCache[key] = schema
+	end
+	return schema
 end
 local function prepare(schema: any, maxBytes: number, ...: any): any
 	assert(select("#", ...) == schema.count, "Argument count does not match schema")
@@ -136,6 +167,11 @@ local function prepare(schema: any, maxBytes: number, ...: any): any
 		end
 		if f.kind == "uint" or f.kind == "int" or f.kind == "range" then
 			assert(integer(value) and value >= f.lo and value <= f.hi, "Integer out of range")
+		elseif f.kind == "qvector" then
+			local span, step = 2^(f.lo-1-f.hi), 2^(-f.hi)
+			local hi = span-step
+			assert(type(value) == "vector" and value.X >= -span and value.X <= hi and value.Y >= -span and value.Y <= hi
+				and value.Z >= -span and value.Z <= hi, "Vector outside quantization range")
 		elseif f.kind == "vector" then assert(type(value) == "vector" and finite(value.X) and finite(value.Y) and finite(value.Z), "Invalid Vector3")
 		elseif f.kind == "bool" then assert(type(value) == "boolean", "Expected boolean")
 		elseif f.kind == "f32" then assert(finite(value) and math.abs(value) <= MAX_F32, "Invalid F32")
@@ -220,6 +256,13 @@ local function writeField(data: buffer, pos: number, f: any, value: any, scratch
 		pos = writeBits(data, pos, 1, if value == nil then 0 else 1)
 		if value == nil then return pos end
 	end
+	if f.kind == "qvector" then
+		local w, scale, bias = f.lo, 2^f.hi, 2^(f.lo-1)
+		buffer.writebits(data,pos,w,math.round(value.X*scale)+bias)
+		buffer.writebits(data,pos+w,w,math.round(value.Y*scale)+bias)
+		buffer.writebits(data,pos+2*w,w,math.round(value.Z*scale)+bias)
+		return pos + f.width
+	end
 	if f.kind == "vector" then
 		if pos % 8 == 0 then
 			local offset = pos / 8
@@ -263,6 +306,14 @@ local function readField(data: buffer, pos: number, limit: number, f: any, scrat
 		local present: number
 		present, pos = readBits(data, pos, 1, limit)
 		if present == 0 then return nil, pos end
+	end
+	if f.kind == "qvector" then
+		assert(pos+f.width <= limit, "Truncated quantized vector")
+		local w, step, bias = f.lo, 2^(-f.hi), 2^(f.lo-1)
+		local x = (buffer.readbits(data,pos,w)-bias)*step
+		local y = (buffer.readbits(data,pos+w,w)-bias)*step
+		local z = (buffer.readbits(data,pos+2*w,w)-bias)*step
+		return vector.create(x,y,z), pos+f.width
 	end
 	if f.kind == "vector" then
 		assert(pos+96 <= limit, "Truncated Vector3")
@@ -460,7 +511,7 @@ function Binary.Encode(schema: any, id: number, rows: {any}, first: number, coun
 			pos += schema.fixedBits
 		end
 	else
-		local scratch = if schema.needsScratch then buffer.create(8) else nil
+		local scratch = if schema.needsScratch and schema.plan ~= false then buffer.create(8) else nil
 		for i = first, first + count - 1 do
 			local row = rows[i]
 			for j = 1, schema.count do pos = writeField(data, pos, schema.fields[j], row[j], scratch) end
@@ -489,6 +540,13 @@ function Binary.Decode(schema: any, id: number, data: buffer, grouped: boolean?)
 	assert(routeId == id and hash == schema.hash, "Schema or route mismatch")
 	local pos = HEADER * 8
 	local limit = buffer.len(data) * 8
+	if schema.scalar and count == 1 then
+		local width = schema.scalar.width
+		local pad = limit - pos - width
+		assert(pad >= 0 and pad < 8 and (pad == 0 or buffer.readbits(data, pos+width, pad) == 0), "Invalid unsigned scalar length or padding")
+		if width == 16 then return {{n=1, buffer.readu16(data, HEADER)}} end
+		return {{n=1, buffer.readbits(data, pos, width)}}
+	end
 	assert(count * schema.minBits <= limit - pos, "Truncated packet")
 	if schema.fixedBits ~= nil then
 		local expected = count * schema.fixedBits
@@ -499,7 +557,6 @@ function Binary.Decode(schema: any, id: number, data: buffer, grouped: boolean?)
 	-- Exact length and padding are already verified for fixed schemas.
 	if schema.scalar then
 		local width = schema.scalar.width
-		if count == 1 then return {{n = 1, buffer.readbits(data, 64, width)}} end
 		local values = table.create(count)
 		if width == 16 then
 			for i = 1, count do values[i] = {n = 1, buffer.readu16(data, 6 + i * 2)} end
@@ -545,7 +602,7 @@ function Binary.Decode(schema: any, id: number, data: buffer, grouped: boolean?)
 			pos += schema.fixedBits
 		end
 	else
-		local scratch = if schema.needsScratch then buffer.create(8) else nil
+		local scratch = if schema.needsScratch and schema.plan ~= false then buffer.create(8) else nil
 		for i = 1, count do
 			local row: any = table.create(schema.count)
 			row.n = schema.count

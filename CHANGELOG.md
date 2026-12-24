@@ -1,5 +1,14 @@
 # Changelog
 
+## 6.1.0-beta.1
+
+- Restore rate credits on failed immediate sends by charging only successful submissions. Count UInt singletons on receipt.
+- Verify all bundle route IDs, widths and signatures before dispatch. Release peer jobs on removal and detach listener references on disconnect.
+- Check RPC and SecureUI minimum sizes before registering routes. Bound single-route batch sizes by configured peer backlog and message limits.
+- Add opt-in four-byte UInt singleton headers and a quantized Vector3 field. Keep standard framing enabled by default.
+- Accelerate scalar decoding and reuse complete broadcast frames without allocating a row list for every remaining peer. Bound immutable descriptor caching and add ClearCache.
+- Include direct v6.0 comparisons, focused regressions, fault recovery, sender boundaries and six million workload operations. Studio verification is pending.
+
 ## 6.0.0-beta.1
 
 - Add adaptive heartbeat shares, persistent per-frame peer spend, optional early flushes and a hard byte ceiling. Keep alternating transports and priority aging. Count a heartbeat dispatch slice against its configured budget.
