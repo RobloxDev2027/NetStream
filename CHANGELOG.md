@@ -1,5 +1,13 @@
 # Changelog
 
+## 6.3.0-beta.1
+
+- Fix compact UInt immediate, queued and broadcast sends when their actual singleton wire size fits the packet limit but the ordinary header does not.
+- Preserve F32/F64 signed zero across state no-op checks and delta selection.
+- Add opt-in CompactUIntBatches (0xA9) with exact run, progression and relative modes. Keep every ordinary route/schema and prior packet tag unchanged by default.
+- Choose a larger logical batch only if the compressed packet fits the remaining wire budget and all original logical caps. Account actual compressed bytes, and add explicit per-route CompressBatch=false.
+- Added deterministic malformed, mismatched client, retry, pressure, authorization and width tests; updated Studio test place.
+
 ## 6.2.0-beta.1
 
 - Admit cross-route bundles as a unit under rate, message and byte pressure. Add optional 0xA8 framing for UInt bundles.

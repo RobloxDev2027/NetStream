@@ -1,0 +1,19 @@
+./tests/rc63-temp.luau:2205: assertion failed!
+stacktrace:
+[C] function assert
+./tests/rc63-temp.luau:2205
+PASS	Compact UInt fits the real eight-byte transport limit
+PASS	State preserves signed zero across no-op detection and delta
+SIZE	runs	264	22	169
+SIZE	ramp	264	12	169
+SIZE	narrow	264	61	169
+SIZE	constant	264	13	169
+SIZE	random	264	264	165
+PASS	Opt-in UInt batch modes reduce encoded bytes and preserve values
+PASS	Compact batches enforce logical limits before delivery
+PASS	Disabled feature rejects new tag safely
+PASS	Malformed compact frames are rejected atomically
+PASS	Compressed frozen batch splits without duplicates under tight peer limits
+PASS	Compressed client payloads still receive per-value authorization
+FAIL	Compression admits more values within a tight wire budget	./tests/rc63-temp.luau:2201: Packet splitting ignored compressed length
+RC63	8	1

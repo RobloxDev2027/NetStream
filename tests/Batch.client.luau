@@ -28,4 +28,5 @@ repeat task.wait() until (received==128 and channels==8) or os.clock()>deadline
 local after = net.GetStats()
 assert(received==128 and channels==8 and before.CallbackErrors==after.CallbackErrors, "Incomplete batch probe")
 assert(after.CompactBundlesReceived-before.CompactBundlesReceived==1, "Expected one compact bundle")
+assert(after.CompactUIntBatchesReceived-before.CompactUIntBatchesReceived==1, "Expected one compact UInt batch")
 print("NetStream Studio batch probe passed",received,"samples",channels,"channels",after.ReceivedBytes-before.ReceivedBytes,"received encoded bytes")

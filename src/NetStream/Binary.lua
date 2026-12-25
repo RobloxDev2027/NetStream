@@ -3,7 +3,7 @@
 --!optimize 2
 -- Modern-only fixed schema codec. No legacy descriptors or fallback.
 local Binary = {}
-local MAGIC = 0xA5
+local MAGIC, COMPACT_BATCH = 0xA5, 0xA9
 local HEADER = 8
 local MAX_SAFE = 9007199254740991
 local MAX_F32 = 3.4028234663852886e38
@@ -593,12 +593,91 @@ local function allocatePacket(schema: any, id: number, count: number, bytes: num
 	buffer.writeu8(data, 7, count)
 	return data
 end
+-- Opt-in UInt batch modes. Keep the standard route id, schema hash and logical count.
+-- One extra mode byte is worthwhile only when the complete payload is smaller.
+local function compactValues(schema: any, id: number, values: {any}, first: number, count: number): buffer?
+	if not schema.scalar or count < 2 then return nil end
+	local f = schema.scalar
+	local regular = math.ceil(count*f.width/8)
+	if regular <= 2 then return nil end
+	local previous: number = values[first]
+	local minimum, maximum = previous, previous
+	local step = values[first+1]-previous
+	local ramp = step ~= 0 and step >= -2147483648 and step <= 2147483647
+	local run, runs = 1, 0
+	local last = first+count-1
+	for i=first+1,last do
+		local value: number = values[i]
+		if value < minimum then minimum = value end
+		if value > maximum then maximum = value end
+		if value-previous ~= step then ramp = false end
+		if value == previous then run += 1
+		else runs += 1 + variableBits(Types.VarUInt,previous)/8; run = 1 end
+		previous = value
+	end
+	runs += 1 + variableBits(Types.VarUInt,previous)/8
+	local best, mode = regular, 0
+	if runs+1 < best then best, mode = runs+1, 1 end
+	if ramp then
+		local bytes = 1 + (variableBits(Types.VarUInt,values[first])+variableBits(Types.VarInt,step))/8
+		if bytes < best then best, mode = bytes, 2 end
+	end
+	local width = 32-bit32.countlz(maximum-minimum)
+	local relative = 2 + variableBits(Types.VarUInt,minimum)/8 + math.ceil(count*width/8)
+	if relative < best then best, mode = relative, 3 end
+	if mode == 0 then return nil end
+	local data = allocatePacket(schema,id,count,HEADER+best)
+	buffer.writeu8(data,0,COMPACT_BATCH)
+	buffer.writeu8(data,HEADER,mode)
+	local pos = (HEADER+1)*8
+	if mode == 1 then
+		previous, run = values[first], 1
+		for i=first+1,last do
+			local v: number = values[i]
+			if v == previous then run += 1
+			else
+				pos = writeBits(data,pos,8,run)
+				pos = writeField(data,pos,Types.VarUInt,previous,nil)
+				previous,run = v,1
+			end
+		end
+		pos = writeBits(data,pos,8,run)
+		writeField(data,pos,Types.VarUInt,previous,nil)
+	elseif mode == 2 then
+		pos = writeField(data,pos,Types.VarUInt,values[first],nil)
+		writeField(data,pos,Types.VarInt,step,nil)
+	else
+		pos = writeBits(data,pos,8,width)
+		pos = writeField(data,pos,Types.VarUInt,minimum,nil)
+		if width > 0 then
+			for i=first,last do buffer.writebits(data,pos,width,values[i]-minimum); pos += width end
+		end
+	end
+	return data
+end
+
+-- Private validated queue slice: return only a genuinely smaller packet.
+function Binary.TryEncodeCompactValues(schema: any, id: number, values: {any}, first: number, count: number): buffer?
+	assert(integer(id) and id>0 and id<=65535 and integer(count) and count>=1 and count<=MAX_COUNT, "Invalid batch header")
+	assert(integer(first) and first>=1 and first+count-1<=#values, "Invalid batch bounds")
+	return compactValues(schema,id,values,first,count)
+end
+
 -- Encode an entire caller-owned array without allocating a queue snapshot.
-function Binary.EncodeCheckedValues(schema: any, id: number, values: {any}, count: number): buffer
+function Binary.EncodeCheckedValues(schema: any, id: number, values: {any}, count: number, compact: boolean?): buffer
 	local f = schema.fields[1]
 	assert(schema.count == 1 and not f.optional and (f.kind == "uint" or f.kind == "bool" or f.kind == "vector"), "Invalid batch schema")
 	assert(integer(id) and id > 0 and id <= 65535 and integer(count) and count > 0 and count <= MAX_COUNT, "Invalid batch header")
 	assert(type(values) == "table" and getmetatable(values) == nil and #values == count, "Expected a plain array")
+	if compact and f.kind == "uint" then
+		local seen = 0
+		for k,v in values do
+			assert(integer(k) and k >= 1 and k <= count and integer(v) and v >= 0 and v <= f.hi, "Invalid UInt array")
+			seen += 1
+		end
+		assert(seen==count,"Expected dense array")
+		return Binary.EncodeValues(schema,id,values,1,count,true)
+	end
 	local width = f.width
 	local data = allocatePacket(schema, id, count, HEADER + math.ceil(count * width / 8))
 	local n = 0
@@ -637,11 +716,15 @@ function Binary.EncodeCheckedValues(schema: any, id: number, values: {any}, coun
 	return data
 end
 -- Input values are already checked and privately owned by the transport.
-function Binary.EncodeValues(schema: any, id: number, values: {any}, first: number, count: number): buffer
+function Binary.EncodeValues(schema: any, id: number, values: {any}, first: number, count: number, compact: boolean?): buffer
 	local f = schema.fields[1]
 	assert(schema.count == 1 and not f.optional and (f.kind == "uint" or f.kind == "bool" or f.kind == "vector"), "Invalid batch schema")
 	assert(integer(id) and id > 0 and id <= 65535 and integer(count) and count > 0 and count <= MAX_COUNT, "Invalid batch header")
 	assert(integer(first) and first > 0 and first+count-1 <= #values, "Invalid batch bounds")
+	if compact and f.kind == "uint" then
+		local packed = compactValues(schema,id,values,first,count)
+		if packed then return packed end
+	end
 	local width = f.width
 	local data = allocatePacket(schema, id, count, HEADER + math.ceil(count * width / 8))
 	local pos = HEADER * 8
@@ -751,13 +834,75 @@ function Binary.TryHeader(data: any): (number?, number?, number?)
 	if id == 0 or count == 0 then return nil, nil, nil end
 	return id, buffer.readu32(data, 3), count
 end
+function Binary.TryCompactHeader(data: any): (number?, number?, number?)
+	if typeof(data) ~= "buffer" then return nil,nil,nil end
+	local size = buffer.len(data)
+	if size < HEADER+2 or size > MAX_BYTES or buffer.readu8(data,0) ~= COMPACT_BATCH then return nil,nil,nil end
+	local id,count = buffer.readu16(data,1),buffer.readu8(data,7)
+	if id==0 or count<2 then return nil,nil,nil end
+	return id,buffer.readu32(data,3),count
+end
+
+local function decodeCompactValues(schema: any, id: number, data: buffer): {any}
+	local route,hash,count = Binary.TryCompactHeader(data)
+	local f = schema.scalar
+	assert(route==id and hash==schema.hash and count and f,"Expected matching compact UInt schema")
+	local n = count :: number
+	local bytes = buffer.len(data)
+	assert(bytes < HEADER+math.ceil(n*f.width/8),"Non-reducing compact packet")
+	local limit = bytes*8
+	local mode = buffer.readu8(data,HEADER)
+	local pos = (HEADER+1)*8
+	local out: {any} = table.create(n)
+	if mode == 1 then
+		local index,previous = 1,nil :: number?
+		while index <= n do
+			local run,value: number
+			run,pos = readBits(data,pos,8,limit)
+			assert(run>0 and run<=n-index+1,"Invalid run length")
+			value,pos = readField(data,pos,limit,Types.VarUInt,nil)
+			assert(value<=f.hi and value~=previous,"Invalid run value")
+			for i=index,index+run-1 do out[i]=value end
+			index += run
+			previous = value
+		end
+		assert(pos==limit,"Trailing compact run data")
+	elseif mode == 2 then
+		local first,step: number
+		first,pos = readField(data,pos,limit,Types.VarUInt,nil)
+		step,pos = readField(data,pos,limit,Types.VarInt,nil)
+		local last = first+step*(n-1)
+		assert(step~=0 and first<=f.hi and last>=0 and last<=f.hi and pos==limit,"Invalid compact progression")
+		for i=1,n do out[i]=first+step*(i-1) end
+	elseif mode == 3 then
+		local width,minimum: number
+		width,pos = readBits(data,pos,8,limit)
+		minimum,pos = readField(data,pos,limit,Types.VarUInt,nil)
+		assert(width<=f.width and minimum<=f.hi,"Invalid relative UInt range")
+		local pad = limit-pos-n*width
+		assert(pad>=0 and pad<8 and (pad==0 or buffer.readbits(data,pos+n*width,pad)==0),"Invalid compact padding")
+		if width==0 then return table.create(n,minimum) end
+		local foundMinimum = false
+		for i=1,n do
+			local delta = buffer.readbits(data,pos,width)
+			assert(delta+minimum<=f.hi,"Relative UInt overflow")
+			if delta==0 then foundMinimum=true end
+			out[i]=minimum+delta
+			pos+=width
+		end
+		assert(foundMinimum,"Missing relative minimum")
+	else error("Unknown compact batch mode") end
+	return out
+end
+
 function Binary.Header(data: any): (number, number, number)
 	local id, hash, count = Binary.TryHeader(data)
 	assert(id ~= nil and hash ~= nil and count ~= nil, "Invalid or unsupported packet header")
 	return id, hash, count
 end
 -- A flat receive buffer avoids one temporary row table per homogeneous message.
-function Binary.DecodeValues(schema: any, id: number, data: buffer): {any}
+function Binary.DecodeValues(schema: any, id: number, data: buffer, compact: boolean?): {any}
+	if compact and typeof(data)=="buffer" and buffer.len(data)>0 and buffer.readu8(data,0)==COMPACT_BATCH then return decodeCompactValues(schema,id,data) end
 	local route, hash, count = Binary.Header(data)
 	local f = schema.fields[1]
 	assert(route == id and hash == schema.hash and schema.count == 1 and not f.optional

@@ -1,0 +1,54 @@
+codec checks	1611720
+variable integers passed
+CFrame stand-ins 50006, max error in degrees	0.008046237655268322
+PASS	Compact UInt fits the real eight-byte transport limit
+PASS	State preserves signed zero across no-op detection and delta
+SIZE	runs	264	22	169
+SIZE	ramp	264	12	169
+SIZE	narrow	264	61	169
+SIZE	constant	264	13	169
+SIZE	random	264	264	165
+PASS	Opt-in UInt batch modes reduce encoded bytes and preserve values
+PASS	Compact batches enforce logical limits before delivery
+PASS	Disabled feature rejects new tag safely
+PASS	Malformed compact frames are rejected atomically
+PASS	Compressed frozen batch splits without duplicates under tight peer limits
+PASS	Compressed client payloads still receive per-value authorization
+PASS	Compression admits more values within a tight wire budget
+PASS	High-entropy routes may opt out while other routes compress
+RC63	10	0
+COMPACT_BATCH_STRESS	100000	600000	initial-seed	64091
+MODE	1	36298
+MODE	2	13137
+MODE	3	15064
+MALFORMED_COMPACT	15
+bundle backlog	0	0	2	0
+bundle bytes	0	0	2	0
+bundle rate	0	0	0	1
+bulk codecs, logical backlog, per-item policies and state sizes passed
+bundle sizes, retry, inline and truncation passed
+edge cases passed
+PASS	singleton receive counters
+PASS	direct scalar retry
+PASS	direct batch retry
+PASS	invalid second route in bundle
+PASS	discarded player work
+PASS	unusable RPC response
+PASS	unusable UI action
+PASS	release disconnected callbacks
+PASS	dispatch list mutation
+state, retry, disconnect and UI recovery passed
+network simulation passed	209.50000000003337	122196
+compact 1..32 OK	259	258
+instrumented sender boundaries	standard
+network simulation passed	209.50000000003337	122196
+compact 1..32 OK	259	258
+instrumented sender boundaries	wide
+quantized vector round trips	1000000
+invalid packet rejections	1000000
+randomized boundary tuples	1000000
+simulated server queue deliveries	1000000
+RPC requests and state writes	500000	500000
+mixed listener lifecycle deliveries	1000000
+100 isolated clients: samples, latest submissions, delivered latest, replies, bundled values	1000000	1000000	100000	2000	200000
+VM heap KiB after collection every 250 frames	5746,5747,5747,5746

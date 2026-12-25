@@ -1,15 +1,51 @@
-# NetStream v6.2
+# NetStream v6.3
 
 **Typed, performance-oriented networking for Roblox.**
 
-![Version](https://img.shields.io/badge/version-6.2.0--beta.1-blue)
+![Version](https://img.shields.io/badge/version-6.3.0--beta.1-blue)
 ![Language](https://img.shields.io/badge/language-Luau-00A2FF)
 ![Platform](https://img.shields.io/badge/platform-Roblox-lightgrey)
 ![Status](https://img.shields.io/badge/status-beta-orange)
 
 NetStream v6 is a binary networking library built around explicit schemas, compact packet encoding, per-peer queues, and server-authoritative communication. It provides reliable and unreliable events, request/response calls, state replication, and server-controlled UI actions through one API.
 
-**6.2.0-beta.1** is available for Studio testing. Install matching copies on both sides. See the [migration guide](MIGRATION.md), [changes](CHANGELOG.md), [test instructions](tests/README.md) and [verification report](VERIFICATION.md) before deployment.
+**6.3.0-beta.1** is available for Studio testing. Install matching copies on both sides. See the [migration guide](MIGRATION.md), [changes](CHANGELOG.md), [test instructions](tests/README.md) and [verification report](VERIFICATION.md) before deployment.
+
+## What's new in v6.3
+
+- Opt-in `CompactUIntBatches` compares ordinary unsigned packet bytes with exact run-length, arithmetic progression and relative-bit encodings. Only genuinely smaller packets use tag 0xA9.
+- Pack more logical samples into tight wire budgets without relaxing per-peer limits, pacing, queue admission, rate or server policy checks.
+- Correct compact UInt singleton sends with small packet ceilings and preserve F32/F64 signed zero in state changes and deltas.
+- Per-route `CompressBatch = false` keeps high-entropy or CPU-sensitive routes on ordinary encoding even when the feature is enabled globally.
+
+```lua
+local NetStream = require(game.ReplicatedStorage.NetStream)
+NetStream.Configure({CompactUIntBatches = true})
+local Samples = NetStream.Event("Samples", {
+    Id = 60101,
+    Schema = NetStream.Types.U16,
+    From = "Server",
+})
+-- server: Samples:FireBatchClient(player, values)
+-- client: Samples:ConnectBatch(function(values) ... end)
+
+local RandomIds = NetStream.Event("RandomIds", {
+    Id = 60102, Schema = NetStream.Types.U32,
+    From = "Server", CompressBatch = false,
+})
+```
+
+Configure both matched endpoints before registering routes; keep disabled by default during migration. 0xA9 includes the existing route ID, schema hash and logical sample count plus one mode byte. No external dependency is required. Encoded test fixture sizes:
+
+| 128 U16 samples | Default | Compact | Reduction |
+|---|---:|---:|---:|
+| Repeated runs | 264 B | 22 B | 91.7% |
+| Arithmetic ramp | 264 B | 12 B | 95.5% |
+| Narrow range | 264 B | 61 B | 76.9% |
+| Constant | 264 B | 13 B | 95.1% |
+| Full-range random fixture | 264 B | 264 B | 0% |
+
+Bytes exclude Roblox transport overhead. Encoding and decoding may cost more CPU; opt out of routes where bandwidth savings do not justify it. See [verification](VERIFICATION.md) for the measured tradeoff and [migration](MIGRATION.md) for wire details.
 
 ## What changes in v6.2
 
@@ -65,7 +101,7 @@ NetStream v6 is a binary networking library built around explicit schemas, compa
 
 ### Roblox Studio
 
-1. Locate [NetStream-v6.2.0-beta.1.rbxmx](NetStream-v6.2.0-beta.1.rbxmx) in this beta package.
+1. Locate [NetStream-v6.3.0-beta.1.rbxmx](NetStream-v6.3.0-beta.1.rbxmx) in this beta package.
 2. In Studio, import the model using **Insert from File**.
 3. Move the root ModuleScript into `ReplicatedStorage` and rename it to `NetStream`.
 4. Keep the `Binary` child ModuleScript inside it.
@@ -294,6 +330,7 @@ For b bits and f fractional bits, let step = 2^(-f) and span = 2^(b-1-f). The ra
 | `Inline` | Allow inline callback dispatch; defaults to false. |
 | `Priority` | Background, Normal, High or Urgent; defaults to Normal. |
 | `LatestOnly` | Replace eligible queued stale values; requires unreliable transport. |
+| `CompressBatch` | Set false to opt an eligible UInt route out of the globally enabled compact batch feature. |
 | `MaxPerSecond` | Positive integer rate limit for client-originated traffic on the route. |
 | `Burst` | Positive integer token bucket capacity; defaults to MaxPerSecond. |
 
@@ -557,7 +594,7 @@ Enable this on **both** peers before creating routes, with the same version on e
 NetStream.Configure({CompactUInt = true})
 ```
 
-A singleton ordinary event with one required UInt field can use a four-byte header. The 0xA7 tag specifies a single unsigned value. The next two bytes carry the little-endian route ID and the last byte carries the exact bit width. Receivers check direction, transport, width, length, zero padding and the registered route. Other formats retain their existing headers. Internal routes, LatestOnly, standalone codecs and multi-value batches keep standard framing. Bundles have a separate switch. Keep room for a full standard packet in queue and packet limits. Size estimates for queued data are conservative. An older client rejects a compact frame. Roll out both copies together.
+A singleton ordinary event with one required UInt field can use a four-byte header. The 0xA7 tag specifies a single unsigned value. The next two bytes carry the little-endian route ID and the last byte carries the exact bit width. Receivers check direction, transport, width, length, zero padding and the registered route. Other formats retain their existing headers. Internal routes and LatestOnly keep standard framing. Standalone codecs and multi-value batches use standard framing unless the separate CompactUIntBatches feature is enabled. Bundles have a separate switch. Compact singleton sends fit their actual packet length; queue byte estimates remain conservative. An older client rejects a compact frame. Roll out both copies together.
 
 `NetStream.ClearCache()` invalidates the bounded descriptor and frozen-array caches. It leaves registered routes and accepted queue snapshots intact. CompactSent counts submitted compact packets. CompactReceived counts admitted compact packets.
 
@@ -587,6 +624,7 @@ NetStream.Configure({
 | Option | Default |
 | --- | ---: |
 | CompactUInt | false |
+| CompactUIntBatches | false |
 | CompactBundles | false |
 | GroupedPacking | true |
 | CrossRouteBatching | true |
@@ -720,7 +758,7 @@ NetStream/
 │   └── NetStream/
 │       ├── init.lua
 │       └── Binary.lua
-├── NetStream-v6.2.0-beta.1.rbxmx
+├── NetStream-v6.3.0-beta.1.rbxmx
 ├── default.project.json
 ├── tests/
 ├── MIGRATION.md

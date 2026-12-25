@@ -35,6 +35,9 @@ if '--only-bench' not in sys.argv:
     run('tests/codec.luau')
     run('tests/integers.luau')
     datatypes()
+    network('src/NetStream','rc63')
+    run('tests/compact-batches-stress.luau')
+    run('tests/compact-batch-malformed.luau')
     network('src/NetStream','bundle-limits')
     network('src/NetStream','flat')
     network('src/NetStream','bundles')
@@ -51,10 +54,10 @@ if '--only-bench' not in sys.argv:
         network("src/NetStream","multiclient")
 if '--only-tests' not in sys.argv:
     print("Version\tp50us\tp95us\tp99us\tmsg/s\tpackets/s\tB/msg\theapDeltaKiB",flush=True)
-    for src in ('tests/v61','src/NetStream'):
+    for src in ('tests/v62','src/NetStream'):
         network(src,'transport')
-    print("Case\tv6.1 ns\tv6.2 ns\tchange",flush=True)
+    print("Case\tv6.2 ns\tv6.3 ns\tchange",flush=True)
     run('tests/bench.luau')
     print("Version\tReceive case\tns per call or batch",flush=True)
-    for src in ('tests/v61','src/NetStream'):
+    for src in ('tests/v62','src/NetStream'):
         network(src,'receive-bench')

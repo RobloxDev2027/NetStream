@@ -1,4 +1,4 @@
-local A = require("./v61/Binary")
+local A = require("./v62/Binary")
 local B = require("../src/NetStream/Binary")
 local function cases(M)
  local t = M.Types

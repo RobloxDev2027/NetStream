@@ -4,7 +4,7 @@ from xml.etree import ElementTree as ET
 import sys
 root=Path(__file__).resolve().parents[1]
 tests=root/'tests'
-out=Path(sys.argv[1]) if len(sys.argv)>1 else root/'NetStream-Studio-v6.2.0-beta.1.rbxlx'
+out=Path(sys.argv[1]) if len(sys.argv)>1 else root/'NetStream-Studio-v6.3.0-beta.1.rbxlx'
 docs=ET.Element('roblox',version='4')
 sources=[]
 def item(parent,kind,name,code=None):
@@ -22,7 +22,7 @@ def suite(side):
     echo=read('RTT.'+side+'.luau')
     line='local net = require(storage:WaitForChild("NetStream") :: ModuleScript)'
     assert echo.count(line)==1
-    echo=echo.replace(line,line+'\nnet.Configure({CompactBundles=true})')
+    echo=echo.replace(line,line+'\nnet.Configure({CompactBundles=true,CompactUIntBatches=true})')
     probe=read('Batch.'+side+'.luau')
     assert probe.count(line)==1
     return echo+'\ndo\n'+probe.split(line,1)[1]+'\nend\n'

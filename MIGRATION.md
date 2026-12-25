@@ -1,3 +1,18 @@
+# Upgrade from 6.2.0-beta.1 to 6.3.0-beta.1
+
+Replace **both** the NetStream parent and Binary child on server and clients in a disposable test place. Existing options, route IDs, signatures, standard headers, RPC and state layouts remain compatible. `CompactUIntBatches` defaults to false; all readers must run 6.3 before enabling it on either side. Configure before Start or route registration. `CompressBatch = false` on an event opts out a CPU-sensitive route even when compression is globally enabled. Keep route settings matched.
+
+0xA9 retains the existing 8-byte header structure (tag, little-endian U16 route ID, U32 schema hash and U8 logical count). Only required single UInt, non-internal batch routes with at least two samples may use it. The mode byte is followed by:
+- 1: repeated pairs of U8 run length and canonical VarUInt value, exactly summing to the logical count, with no consecutive identical run values;
+- 2: canonical VarUInt first value and signed ZigZag VarInt step, checked for nonzero step and exact range;
+- 3: U8 offset width, canonical VarUInt minimum and packed offsets (zero high padding; at least one zero offset). Width must fit the route.
+
+Every selected compressed packet is strictly smaller than the ordinary equivalent. Receiver rejects malformed modes and logical counts before callbacks; original rate, peer backlog, global dispatch byte, direction, delivery and per-value policy checks remain. Queue accounting retains the conservative uncompressed estimate; actual wire meters use the sent length. A compressed send can fit more samples into the same wire window, but never more than the configured logical batch caps.
+
+Monitor `CompactUIntBatchesSent`, `CompactUIntBatchesReceived`, and `CompactUIntBatchBytesSaved` (the latter compares successful compact packets to ordinary encoding for the same count). Keep high-entropy routes on ordinary packets. NetStream is not a guarantee of reliable application-level delivery; callbacks and admission can fail independently.
+
+Roll back by disabling the feature everywhere before restoring the previous module pair in fresh servers. A 6.2 endpoint cannot read 0xA9. No persisted data migration is needed.
+
 # Upgrade from 6.1.0-beta.1 to 6.2.0-beta.1
 
 1. Replace NetStream and Binary together in a fresh server. Keep identical route declarations on both ends. Existing CompactUInt and WideRPC settings remain independent of CompactBundles.

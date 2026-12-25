@@ -1,0 +1,27 @@
+local B=require("../src/NetStream/Binary")
+local schema=B.Compile(B.Types.U8)
+local rejects=0
+local function reject(n,body)
+ local d=buffer.create(8+#body)
+ buffer.writeu8(d,0,0xA9);buffer.writeu16(d,1,4)
+ buffer.writeu32(d,3,schema.hash);buffer.writeu8(d,7,n)
+ for i,v in body do buffer.writeu8(d,7+i,v) end
+ assert(not pcall(B.DecodeValues,schema,4,d,true))
+ rejects+=1
+end
+reject(32,{1,0,1})
+reject(32,{1,33,1})
+reject(32,{1,16,1,16,1})
+reject(32,{1,32,128,2})
+reject(32,{1,32,128,0})
+reject(32,{1,32,1,0})
+reject(32,{2,250,1,20})
+reject(32,{2,0,1})
+reject(32,{2,100,0})
+reject(32,{3,9,1,0})
+reject(32,{3,0,128,2})
+reject(5,{3,1,0,224})
+reject(5,{3,1,0,31})
+reject(8,{3,1,255,1,255})
+reject(2,{1,2,1})
+print("MALFORMED_COMPACT",rejects)

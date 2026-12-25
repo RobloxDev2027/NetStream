@@ -1,0 +1,51 @@
+./src/NetStream/Binary.lua(414,30): TypeError: Unknown global 'Vector2'; consider assigning to it first
+./src/NetStream/Binary.lua(415,29): TypeError: Unknown global 'Color3'; consider assigning to it first
+./src/NetStream/Binary.lua(416,31): TypeError: Unknown global 'Color3'; consider assigning to it first
+./src/NetStream/Binary.lua(417,27): TypeError: Unknown global 'UDim'; consider assigning to it first
+./src/NetStream/Binary.lua(418,28): TypeError: Unknown global 'UDim2'; consider assigning to it first
+./src/NetStream/Binary.lua(422,10): TypeError: Unknown global 'NumberRange'; consider assigning to it first
+./src/NetStream/Binary.lua(427,10): TypeError: Unknown global 'Rect'; consider assigning to it first
+./src/NetStream/Binary.lua(432,10): TypeError: Unknown global 'CFrame'; consider assigning to it first
+./src/NetStream/Binary.lua(438,9): TypeError: Unknown global 'CFrame'; consider assigning to it first
+./src/NetStream/Binary.lua(196,19): UnknownType: Unknown type 'CFrame'
+./src/NetStream/Binary.lua(201,21): UnknownType: Unknown type 'Color3'
+./src/NetStream/init.lua(7,16): TypeError: Unknown require: unsupported path
+./src/NetStream/init.lua(4,17): TypeError: Unknown global 'game'; consider assigning to it first
+./src/NetStream/init.lua(5,20): TypeError: Unknown global 'game'; consider assigning to it first
+./src/NetStream/init.lua(6,27): TypeError: Unknown global 'game'; consider assigning to it first
+./src/NetStream/init.lua(7,24): TypeError: Unknown global 'script'; consider assigning to it first
+./src/NetStream/init.lua(7,57): TypeError: Unknown type 'ModuleScript'
+./src/NetStream/init.lua(78,20): TypeError: Unknown type 'Folder'
+./src/NetStream/init.lua(79,17): TypeError: Unknown type 'RemoteEvent'
+./src/NetStream/init.lua(80,19): TypeError: Unknown type 'UnreliableRemoteEvent'
+./src/NetStream/init.lua(81,28): TypeError: Unknown type 'RBXScriptConnection'
+./src/NetStream/init.lua(259,2): TypeError: Unknown global 'task'; consider assigning to it first
+./src/NetStream/init.lua(587,2): TypeError: Unknown global 'task'; consider assigning to it first
+./src/NetStream/init.lua(761,38): TypeError: Unknown type 'Player'
+./src/NetStream/init.lua(769,41): TypeError: Unknown type 'Player'
+./src/NetStream/init.lua(838,46): TypeError: Unknown type 'Player'
+./src/NetStream/init.lua(866,38): TypeError: Unknown type 'Player'
+./src/NetStream/init.lua(894,33): TypeError: Unknown type 'Player'
+./src/NetStream/init.lua(898,32): TypeError: Unknown type 'Player'
+./src/NetStream/init.lua(911,31): TypeError: Unknown type 'Player'
+./src/NetStream/init.lua(1001,27): TypeError: Unknown global 'task'; consider assigning to it first
+./src/NetStream/init.lua(1113,54): TypeError: Unknown global 'warn'; consider assigning to it first
+./src/NetStream/init.lua(1126,17): TypeError: Unknown global 'warn'; consider assigning to it first
+./src/NetStream/init.lua(1131,2): TypeError: Unknown global 'task'; consider assigning to it first
+./src/NetStream/init.lua(1215,51): TypeError: Unknown global 'warn'; consider assigning to it first
+./src/NetStream/init.lua(1363,19): TypeError: Unknown global 'Instance'; consider assigning to it first
+./src/NetStream/init.lua(1366,13): TypeError: Unknown global 'Instance'; consider assigning to it first
+./src/NetStream/init.lua(1367,13): TypeError: Unknown global 'Instance'; consider assigning to it first
+./src/NetStream/init.lua(1376,24): TypeError: Unknown type 'RemoteEvent'
+./src/NetStream/init.lua(1377,26): TypeError: Unknown type 'UnreliableRemoteEvent'
+./src/NetStream/init.lua(1419,65): TypeError: Unknown global 'task'; consider assigning to it first
+./src/NetStream/init.lua(1615,35): TypeError: Unknown type 'Player'
+./src/NetStream/init.lua(1765,21): TypeError: Unknown global 'task'; consider assigning to it first
+./src/NetStream/init.lua(1770,25): TypeError: Unknown type 'Player'
+./src/NetStream/init.lua(1791,25): TypeError: Unknown type 'Player'
+./src/NetStream/init.lua(1850,30): TypeError: Unknown type 'Player'
+./src/NetStream/init.lua(1850,73): TypeError: Unknown type 'Player'
+./src/NetStream/init.lua(1853,63): TypeError: Unknown type 'Player'
+./src/NetStream/init.lua(1877,40): TypeError: Unknown type 'Player'
+./src/NetStream/init.lua(1887,42): TypeError: Unknown type 'Player'
+./src/NetStream/init.lua(86,89): UnknownType: Unknown type 'Instance'

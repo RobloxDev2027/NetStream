@@ -1,54 +1,54 @@
-# NetStream 6.2.0-beta.1 verification
+# NetStream 6.3.0-beta.1 verification
 
-**Ready for a Studio trial.** The reference is [6.1.0-beta.1 at d583b9f](https://github.com/RobloxDev2027/NetStream/tree/d583b9f14021d533fa4d218825da611ff8296a7c). The two reference modules are archived in tests/v61. See [reproduction instructions](tests/README.md), [migration notes](MIGRATION.md) and the [changelog](CHANGELOG.md).
+**Release candidate for Studio trials, not a production certification.** Both saved 6.2.0-beta.1 modules matched public NetStream main commit `fd930479bbe950d7323710df57cb4ba4fdf7fe08`; the more recent README was preserved. The previous source is archived in tests/v62. GitHub and live games were not modified.
 
-## Bundle admission
+## Confirmed findings and repairs
 
-In 6.1 the receiver could deliver the first of two events in a reliable bundle and then drop the second when a budget ran out. The [regression test](tests/bundle-limits.luau) reproduced this independently with a one-message peer backlog, a 250-byte dispatch budget and a one-message rate budget. All three cases now finish with zero callbacks, zero admitted messages and zero admitted batches. Admission checks cover the whole packet. Application callbacks can still fail independently, and callers still need to handle overload and resynchronization.
+- Compact UInt singleton sends previously rejected an actual eight-byte frame when the configured packet limit was eight bytes, because the writer checked the ordinary header length. Immediate, queued, batch and broadcast paths now admit actual eligible compact singletons, preserving conservative queue byte accounting.
+- F32/F64 signed zero was discarded by state equality and delta checks. Both no-op detection and patch selection now retain it.
+- Added opt-in UInt batch encoding (0xA9) with run, progression and relative-bit modes. The sender selects a genuinely smaller packet, may admit a larger eligible batch under a tight wire limit, and counts the **actual** sent bytes. Receiver checks matching route, schema, logical count, decode boundaries, modes and existing policies. High-entropy routes may opt out with CompressBatch=false. Existing format tags and default schema/wire behavior remain unchanged. See [migration](MIGRATION.md).
 
-The separate [bundle tests](tests/bundles.luau) cover both frame formats, retries, inline callbacks, truncation at every byte boundary and invalid metadata. Eight distinct U16 routes used 74 bytes in the default format and 42 bytes with CompactBundles enabled on both ends. This saves 32 bytes (43.2%) for that example. These are encoded lengths before Roblox transport overhead and compression.
+## Encoded fixture bytes
 
-## Local checks
+128 U16 values, including the complete NetStream header, before Roblox transport framing or actual network compression:
 
-Both standalone Luau runs passed at optimization level 2, once in the interpreter and once with code generation. See [VM log](tests/verified-vm.log) and [codegen log](tests/verified-native.log). Counts below apply to each run. The same workloads were repeated in both modes.
+| Pattern | 6.2 ordinary | 6.3 compact | Reduction |
+|---|---:|---:|---:|
+| Repeated runs | 264 | 22 | 91.7% |
+| Arithmetic ramp | 264 | 12 | 95.5% |
+| Narrow range | 264 | 61 | 76.9% |
+| Constant | 264 | 13 | 95.1% |
+| Full-range random | 264 | 264 | 0% |
 
-- 1,611,720 codec checks, plus focused checks for variable integers, flat batches, malformed values, state sizing, queue limits, listener mutation, retries, cancellation, UI recovery and RPC counters. Counter tests initialize internal values near exhaustion in an instrumented copy.
-- Six million workload operations across quantized vectors, malformed packets, randomized tuples, queued delivery, RPC and state, and listener lifecycles.
-- Two million sample submissions across 100 independently loaded clients in a single VM. Fifty clients used Connect and fifty used ConnectBatch. All 1,000,000 ordered samples arrived. Of 1,000,000 LatestOnly submissions, 900,000 were replaced before sending and 100,000 reached the intended client. The test also checked 200,000 bundled values, 2,000 RPC replies and 2,000 state acknowledgements. All client backlogs drained with zero callback errors or dispatch drops. Four forced collections per run put the whole VM at 5,722–5,723 KiB. This short simulation cannot establish long-term memory stability.
-- 50,006 rotation cases with stand-in constructors. The maximum observed PackedCFrame angular error was 0.00805°. Its 18-byte payload carries three float32 position values and a compressed rotation. The ordinary CFrame payload uses 48 bytes. Engine behavior still needs a Studio run.
-- Separately, the JavaScript scheduler reference model passed 100,004 cases. This model checks conceptual invariants independently of the Luau implementation.
+A simulated 64-byte peer and heartbeat window accepted all 128 progression samples in one 12-byte packet, without relaxing logical limits. Ordinary framing would fit at most 28 U16 samples in one such packet. This is a deterministic mock result, not a measured Roblox latency/bandwidth claim.
 
-The harness uses a virtual clock, local signals and synchronous simulated transport. Device performance, actual network latency, Roblox GC behavior and production player capacity remain unmeasured.
+## Fresh QA
 
-## Measured receive work
+Both complete Luau 0.750 `-O2` runs passed (interpreter and native codegen), including:
 
-The [receive harness](tests/receive-bench.luau) reports medians after one warm-up and seven timed rounds per version. Each round runs 100,000 public codec calls or 600 simulated receives of 128 values, with heartbeat and callback dispatch. It checks the sum, backlog, errors and drops. Lower time is better.
+- 1,611,720 inherited counted codec checks; 100,000 new seeded batch cases with 600,000 counted checks and byte-exact comparison to 6.2 ordinary packets. Modes selected 36,298 run, 13,137 ramp and 15,064 relative packets. Both every UInt width 1–32 and logical counts through 255 were exercised. Compressed output never exceeded the ordinary equivalent.
+- 10 named focused scenarios and 15 dedicated malformed compact packet cases. Tests include disabled receiver, tight packet limits, exact byte meters, frozen split batches, reliable retry, per-sample server authorization, logical backlog/rate rejection and per-route opt-out. Red logs preserve reproduced issues before fixes.
+- Six million seeded workload operations across codec, malformed input, queued delivery, RPC/state and listener lifecycles per run.
+- Independent 100-client simulation, including one million ordered samples, one million LatestOnly submissions (900,000 replaced before transmission), 200,000 bundled values, 2,000 RPC replies and 2,000 state acknowledgements; no unexpected drops or callback errors.
+- 50,006 rotation cases using stand-in constructors. Separate scheduler model: 100,004 cases.
+- Source and test compilation, model and Studio place source equality, embedded script compilation; all passed. Standalone analyzer produced 51 diagnostic lines in both baseline and candidate (Roblox runtime and resolver not supplied), not a clean Roblox strict certification.
 
-| Workload | VM 6.1 | VM 6.2 | Codegen 6.1 | Codegen 6.2 |
+The same seeds in native/interpreter runs establish repeatability, not twice as many unique cases. Live Roblox engine behavior, real network physics, client/server RTT, memory stability in long sessions, device speed and strict Roblox Studio types are still unverified.
+
+## Timing measurements
+
+Native codegen, shared Linux host, 20 alternating 2,500-call batches, median of batch means, ns per **128-value packet**, using actual standalone Binary codec. This measures CPU, not network latency.
+
+| Pattern | Ordinary encode | Compact encode | Ordinary decode | Compact decode |
 |---|---:|---:|---:|---:|
-| Public U16 codec.Decode, ns per value | 329.4 | 137.3 | 244.2 | 71.4 |
-| Connect, 128 callbacks, µs per packet | 97.68 | 87.46 | 96.66 | 74.83 |
-| ConnectBatch, one callback, µs per packet | — | 6.69 | — | 5.06 |
+| Runs | 1,399 | 4,371 | 964 | 1,450 |
+| Ramp | 1,374 | 4,998 | 1,070 | 1,941 |
+| Narrow | 1,472 | 10,446 | 1,011 | 6,789 |
+| Constant | 1,387 | 3,948 | 988 | 1,061 |
+| Random | 1,349 | 5,313 | 1,064 | 1,056 |
 
-The public unsigned decoder skips intermediate tables for a single value. Its elapsed time fell 58.3% in the VM and 70.8% with codegen. Existing per-value callbacks took 10.5% and 22.6% less time respectively. The optional ConnectBatch handler sums the same 128 values in one call. It has a different callback contract and can exceed a slice target, so keep that handler short.
+Compression deliberately spends extra CPU to save bandwidth. Leave high-entropy routes on the ordinary path. No broad speedup is claimed. The supplementary preliminary default-writer native comparison (before adding the per-route opt-out check) recorded public scalar decode at 72.8 → 71.2 ns and 128 ordinary callbacks at 104.77 → 100.79 µs, with variable tail timings. Host scheduling is uncontrolled. See tests/rc63/native-bench.tsv and compact-bench.tsv; older root logs/benchmarks are historical 6.2 evidence.
 
-The separate [low-level benchmarks](tests/bench.luau) alternate version order across one warm-up and nine measured rounds. Changes ranged from 4.6% less elapsed time to 2.9% more. Codegen fixed-schema encoding rose from 340.4 to 350.4 ns and raw Binary U16 decoding rose from 203.9 to 208.2 ns. These raw entry points differ from the public codec path above.
+## Reproduction and Studio gates
 
-## Simulated broadcast cost
-
-The [broadcast harness](tests/transport.luau) timed queueing and mock submission for 32 recipients, 138 encoded bytes each. Each version ran six 1,000-frame rounds separately. Each column shows the median of that metric across the last five rounds. The times measure server work per frame. Throughput counts submitted messages.
-
-| Mode and version | p50 µs | p95 µs | p99 µs | Messages/s |
-|---|---:|---:|---:|---:|
-| VM 6.1 | 43.9 | 66.2 | 107.5 | 659,949 |
-| VM 6.2 | 42.9 | 63.5 | 114.8 | 684,816 |
-| Codegen 6.1 | 38.6 | 73.1 | 145.5 | 715,012 |
-| Codegen 6.2 | 37.1 | 54.2 | 98.7 | 788,576 |
-
-VM p99 rose 6.8%. Codegen p99 fell, but the runs varied substantially. Host scheduling and garbage collection were uncontrolled. Recheck the tail on target hardware before tuning dispatch limits. The [VM results](tests/vm.tsv) and [codegen results](tests/native.tsv) include all broadcast rounds and the medians from both codec benchmarks.
-
-## Studio checks before deployment
-
-The package includes an importable model and a generator for a standalone Studio test place. Both embedded module sources match the source files. All embedded scripts compiled in the CLI. Standalone analysis lacks Roblox globals, engine types and the ModuleScript resolver. Studio import, engine type checking, live transport and sustained load still need verification.
-
-Open the generated place in Studio and start Server & Clients with two clients. The server should print the datatype result. Each client should report four timing summaries and a successful batch probe with 128 samples and eight channels. Check for timeouts and rejected requests before comparing percentiles. Run [the remaining checklist](tests/README.md) on fresh servers with matched schemas, including disconnects, slow peers, bandwidth and memory over time. Keep CompactBundles off until both sides support the new tag.
+From package root with Python, Node.js and Luau CLI 0.750, run `python tests/run.py --million --only-tests` and repeat with `--codegen`; run `node tests/scheduler-model.test.js`, `python tests/export.py`, and `python tests/place.py`. See tests/rc63/verified-native.log and verified-vm.log. Use `python tests/run.py --only-bench --codegen` and `luau -O2 --codegen tests/compact-batch-bench.luau` to reproduce benchmarks. The generated Studio place includes actual Roblox datatype, RTT and compact batch probes. Run [the remaining checklist](tests/README.md) in a disposable place before deployment. Deploy matching readers and writers; the feature is off by default.

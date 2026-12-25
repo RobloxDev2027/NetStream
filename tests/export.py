@@ -12,7 +12,7 @@ for name,file in [('NetStream','init.lua'),('Binary','Binary.lua')]:
  code=(root/'src'/'NetStream'/file).read_bytes().decode()
  sources.append(code)
  ET.SubElement(props,'ProtectedString',name='Source').text=code
-target=root/'NetStream-v6.2.0-beta.1.rbxmx'
+target=root/'NetStream-v6.3.0-beta.1.rbxmx'
 ET.ElementTree(doc).write(target,encoding='utf-8')
 assert [e.text for e in ET.parse(target).iter('ProtectedString')]==sources
 print('Both embedded sources match')

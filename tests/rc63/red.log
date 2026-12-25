@@ -1,0 +1,11 @@
+./tests/rc63-temp.luau:2148: assertion failed!
+stacktrace:
+[C] function assert
+./tests/rc63-temp.luau:2148
+FAIL	Compact UInt fits the real eight-byte transport limit	./tests/rc63-temp.luau:819: Message exceeds transport packet limit
+FAIL	State preserves signed zero across no-op detection and delta	./tests/rc63-temp.luau:2058: Signed zero change was discarded
+FAIL	Opt-in UInt batch modes reduce encoded bytes and preserve values	./tests/rc63-temp.luau:1367: Invalid configuration option: CompactUIntBatches
+FAIL	Compact batches enforce logical limits before delivery	./tests/rc63-temp.luau:1367: Invalid configuration option: CompactUIntBatches
+FAIL	Disabled feature rejects new tag safely	./tests/rc63-temp.luau:1367: Invalid configuration option: CompactUIntBatches
+FAIL	Malformed compact frames are rejected atomically	./tests/rc63-temp.luau:1367: Invalid configuration option: CompactUIntBatches
+RC63	0	6

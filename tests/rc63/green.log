@@ -1,0 +1,16 @@
+PASS	Compact UInt fits the real eight-byte transport limit
+PASS	State preserves signed zero across no-op detection and delta
+SIZE	runs	264	22	169
+SIZE	ramp	264	12	169
+SIZE	narrow	264	61	169
+SIZE	constant	264	13	169
+SIZE	random	264	264	165
+PASS	Opt-in UInt batch modes reduce encoded bytes and preserve values
+PASS	Compact batches enforce logical limits before delivery
+PASS	Disabled feature rejects new tag safely
+PASS	Malformed compact frames are rejected atomically
+PASS	Compressed frozen batch splits without duplicates under tight peer limits
+PASS	Compressed client payloads still receive per-value authorization
+PASS	Compression admits more values within a tight wire budget
+PASS	High-entropy routes may opt out while other routes compress
+RC63	10	0
